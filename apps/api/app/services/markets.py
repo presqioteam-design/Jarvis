@@ -23,6 +23,9 @@ MARKETS = {
 }
 ABROAD = ["US", "CA", "GB", "AU"]
 DEFAULT_COUNTRIES = ABROAD
+# Jarvis searches and emails only abroad now. India stays in MARKETS only to read the businesses saved
+# before (their time zone, phone format); it can't be searched or switched on.
+SEARCHABLE = ABROAD
 LEGACY = "IN"   # businesses saved without a country
 LEGACY_TZ = "Asia/Kolkata"
 
@@ -146,7 +149,7 @@ def clean_phone(raw: str, country: str = LEGACY) -> str:
 
 def check_countries(countries: list[str]) -> list[str]:
     """Validate a saved list; raises ValueError with a sentence for the page."""
-    out = [c for c in MARKETS if c in set(countries or [])]
+    out = [c for c in SEARCHABLE if c in set(countries or [])]
     if not out:
         raise ValueError("Pick at least one country.")
     return out
@@ -158,4 +161,4 @@ def names(countries: list[str]) -> str:
 
 
 def options() -> list[dict]:
-    return [{"code": c, "name": n} for c, n in MARKETS.items()]
+    return [{"code": c, "name": MARKETS[c]} for c in SEARCHABLE]

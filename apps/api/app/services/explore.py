@@ -1,6 +1,6 @@
 """
 The night explorer: Jarvis lists the biggest cities of the countries switched on in Settings
-(the USA, Canada, the UK, Australia and India), finds their areas on OpenStreetMap, then searches
+(the USA, Canada, the UK and Australia; India is no longer explored), finds their areas on OpenStreetMap, then searches
 a few areas every night (cron, 12:30–5 AM IST) for every business category, and saves only
 businesses it can email. Each city doc carries its `country`; cities listed before countries
 existed have none and are in India.
@@ -77,35 +77,8 @@ def english_name(tags: dict) -> str:
     return name if LATIN.match(name) and len(name) <= 40 else ""
 
 
-def population(tags: dict) -> int:
-    digits = re.sub(r"[^\d]", "", tags.get("population", ""))
-    return int(digits) if digits else 0
-
-
 def city_radius_km(pop: int) -> int:
     return 20 if pop > 5_000_000 else 15 if pop > 2_000_000 else 12 if pop > 1_000_000 else 8
-
-
-# Used when OpenStreetMap is unreachable: India's biggest cities (name, lat, lon, population).
-FALLBACK_CITIES = [
-    ("Mumbai", 19.076, 72.8777, 12_400_000), ("Delhi", 28.6139, 77.209, 11_000_000), ("Bengaluru", 12.9716, 77.5946, 8_400_000),
-    ("Hyderabad", 17.385, 78.4867, 6_800_000), ("Ahmedabad", 23.0225, 72.5714, 5_600_000), ("Chennai", 13.0827, 80.2707, 4_600_000),
-    ("Kolkata", 22.5726, 88.3639, 4_500_000), ("Surat", 21.1702, 72.8311, 4_500_000), ("Pune", 18.5204, 73.8567, 3_100_000),
-    ("Jaipur", 26.9124, 75.7873, 3_000_000), ("Lucknow", 26.8467, 80.9462, 2_800_000), ("Kanpur", 26.4499, 80.3319, 2_700_000),
-    ("Nagpur", 21.1458, 79.0882, 2_400_000), ("Indore", 22.7196, 75.8577, 1_960_000), ("Thane", 19.2183, 72.9781, 1_840_000),
-    ("Bhopal", 23.2599, 77.4126, 1_800_000), ("Visakhapatnam", 17.6868, 83.2185, 1_730_000), ("Patna", 25.5941, 85.1376, 1_680_000),
-    ("Vadodara", 22.3072, 73.1812, 1_670_000), ("Ghaziabad", 28.6692, 77.4538, 1_640_000), ("Ludhiana", 30.901, 75.8573, 1_610_000),
-    ("Agra", 27.1767, 78.0081, 1_580_000), ("Nashik", 19.9975, 73.7898, 1_480_000), ("Faridabad", 28.4089, 77.3178, 1_410_000),
-    ("Meerut", 28.9845, 77.7064, 1_310_000), ("Rajkot", 22.3039, 70.8022, 1_290_000), ("Varanasi", 25.3176, 82.9739, 1_200_000),
-    ("Srinagar", 34.0837, 74.7973, 1_180_000), ("Aurangabad", 19.8762, 75.3433, 1_170_000), ("Amritsar", 31.634, 74.8723, 1_130_000),
-    ("Navi Mumbai", 19.033, 73.0297, 1_120_000), ("Prayagraj", 25.4358, 81.8463, 1_110_000), ("Ranchi", 23.3441, 85.3096, 1_070_000),
-    ("Coimbatore", 11.0168, 76.9558, 1_060_000), ("Jabalpur", 23.1815, 79.9864, 1_050_000), ("Gwalior", 26.2183, 78.1828, 1_050_000),
-    ("Vijayawada", 16.5062, 80.648, 1_040_000), ("Jodhpur", 26.2389, 73.0243, 1_030_000), ("Madurai", 9.9252, 78.1198, 1_020_000),
-    ("Raipur", 21.2514, 81.6296, 1_010_000), ("Kota", 25.2138, 75.8648, 1_000_000), ("Guwahati", 26.1445, 91.7362, 960_000),
-    ("Chandigarh", 30.7333, 76.7794, 960_000), ("Mysuru", 12.2958, 76.6394, 920_000), ("Bhubaneswar", 20.2961, 85.8245, 840_000),
-    ("Kochi", 9.9312, 76.2673, 680_000), ("Thiruvananthapuram", 8.5241, 76.9366, 960_000), ("Dehradun", 30.3165, 78.0322, 580_000),
-    ("Udaipur", 24.5854, 73.7125, 450_000), ("Goa", 15.4909, 73.8278, 400_000),
-]
 
 
 # The biggest cities abroad (name, lat, lon, population): fixed lists, so listing them needs no
@@ -159,18 +132,6 @@ ABROAD_CITIES = {
 }
 
 
-async def city_list() -> list[tuple[str, float, float, int]]:
-    """India's cities by population from OpenStreetMap, or the built-in list if it's unreachable."""
-    try:
-        elements = await overpass('[out:json][timeout:80];node["place"="city"]["population"](6.5,68.0,35.7,97.5);out;')
-    except RuntimeError:
-        log.warning("Overpass unreachable; using the built-in city list")
-        return FALLBACK_CITIES
-    india = [e for e in elements if e.get("tags", {}).get("is_in:country", "India") in ("India", "IN") and english_name(e["tags"])]
-    ranked = sorted(india, key=lambda e: -population(e["tags"]))
-    return [(english_name(e["tags"]), e["lat"], e["lon"], population(e["tags"])) for e in ranked] or FALLBACK_CITIES
-
-
 def country_of(city: dict) -> str:
     return city.get("country") or markets.LEGACY
 
@@ -179,7 +140,7 @@ async def build_cities(countries: list[str]) -> int:
     """List the top cities of these countries, taking turns between countries (the USA's first city, then
     Canada's, the UK's...), so every country gets explored early. Cities already scanned as a whole are
     marked done. Returns how many were added."""
-    by_country = {c: (await city_list() if c == "IN" else ABROAD_CITIES.get(c, []))[:TOP_CITIES] for c in countries}
+    by_country = {c: ABROAD_CITIES.get(c, [])[:TOP_CITIES] for c in countries}
     whole_city_scans = {d.to_dict().get("city") for d in col("campaigns").stream() if d.to_dict().get("kind") == "city"}
     existing = [d.to_dict() for d in col("explore").stream()]
     listed = [(c["lat"], c["lon"]) for c in existing]

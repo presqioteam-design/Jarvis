@@ -21,12 +21,12 @@ OVERPASS = ["https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://
 
 
 async def geocode(place: str, countries: list[str] | None = None) -> dict:
-    """'Austin, Texas' or 'Madhapur, Hyderabad' -> {label, city, country, lat, lon, box}, searched in the
-    countries Jarvis works in (or just `countries`). Raises ValueError if not found."""
+    """'Austin, Texas' or 'Manchester, UK' -> {label, city, country, lat, lon, box}, searched in the
+    countries Jarvis works in (the USA, Canada, the UK, Australia). Raises ValueError if not found."""
     async with httpx.AsyncClient(timeout=20) as client:
         r = await client.get(
             f"{TOMTOM}/geocode/{place}.json",
-            params={"key": get_settings().tomtom_api_key, "countrySet": ",".join(countries or list(markets.MARKETS)), "limit": 1},
+            params={"key": get_settings().tomtom_api_key, "countrySet": ",".join(countries or markets.SEARCHABLE), "limit": 1},
         )
         if r.status_code in (403, 429):
             raise _refusal(r)
@@ -37,8 +37,8 @@ async def geocode(place: str, countries: list[str] | None = None) -> dict:
     top = results[0]
     bb = top.get("boundingBox") or top["viewport"]
     country = top["address"].get("countryCode", "")
-    if country not in markets.MARKETS:
-        raise ValueError(f"'{place}' is outside the countries Jarvis searches ({markets.names(list(markets.MARKETS))})")
+    if country not in markets.SEARCHABLE:
+        raise ValueError(f"'{place}' is outside the countries Jarvis searches ({markets.names(markets.SEARCHABLE)})")
     return {
         "label": top["address"]["freeformAddress"] + ("" if country == "IN" else f", {top['address'].get('country', country)}"),
         "country": country,
