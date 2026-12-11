@@ -325,10 +325,12 @@ async def explore_area(city: str, area: dict, cats: list[str], country: str = ma
         found.setdefault(h["id"], h)
 
     usage.save_map_searches()
-    rows = await leads.save_reachable(list(found.values()), "explore", city, area["name"])
+    counts: dict = {}
+    rows = await leads.save_reachable(list(found.values()), "explore", city, area["name"], counts)
     add_to_city(city, rows)
     by_cat = dict(Counter(r["category"] for r in rows))
-    return {"found": len(found), "added": len(rows), "withEmail": len(rows), "squares": squares, "byCategory": by_cat,
+    return {"found": len(found), "added": len(rows), "withEmail": len(rows), "portfolio": counts.get("portfolio", 0),
+            "squares": squares, "byCategory": by_cat,
             "searched": searched, "failed": failed, **({"osmOnly": True} if no_credits else {})}
 
 
@@ -417,7 +419,9 @@ def tick() -> str:
     return "started"
 
 
-async def _run_one() -> None:
+async def _run_one(on_demand: bool = False) -> None:
+    """Explore the next area. `on_demand`: asked for in chat ("explore now"): it doesn't count toward
+    tonight's areas, and the result goes to Telegram at once instead of in the morning summary."""
     async with keepalive.awake():
         try:
             find = prefs.finding()
@@ -443,9 +447,17 @@ async def _run_one() -> None:
             city["areas"][idx] |= {"status": "done", "cats": done_cats, "doneAt": now_utc().isoformat(),
                                    **{k: v for k, v in stats.items() if k not in ("byCategory", "searched", "failed")}}
             ref.update({"areas": city["areas"]})
-            record(city["city"], area["name"], stats)
+            record(city["city"], area["name"], stats, count_tonight=not on_demand)
             live.finish(f"{stats['added']} new businesses with an email saved from {stats['found']:,} places"
+                        + (f", {stats['portfolio']} for Portfolio" if stats.get("portfolio") else "")
                         + (f"; skipped {len(stats['failed'])} kinds (tried again next time)" if stats["failed"] else ""))
+            if on_demand:
+                detail = f" ({by_category_text(stats['byCategory'])})" if stats["byCategory"] else ""
+                await telegram.send(
+                    f"🌍 Explored {area['name']}, {city['city']} ({markets.MARKETS[country_of(city)]}): {stats['found']:,} places, "
+                    f"{stats['added']} new Presqio leads with an email{detail}, {stats.get('portfolio', 0)} new Portfolio businesses."
+                    + (f"\nSkipped for now: {'; '.join(stats['failed'])}" if stats["failed"] else "")
+                    + f"\n\n{plan_text(areas=3, cities=3)}")
             if stats["failed"]:
                 activity.log("error", f"Explorer, {area['name']} ({city['city']}): skipped " + "; ".join(stats["failed"]) + " (tried again next time)")
         except Exception as e:
@@ -459,15 +471,78 @@ def by_category_text(counts: dict) -> str:
     return ", ".join(f"{n} {categories.get(k).label.lower()}" for k, n in sorted(counts.items(), key=lambda t: -t[1]))
 
 
-def record(city: str, area: str, stats: dict) -> None:
-    state = night()
-    state["areas"] += 1
-    state["added"] += stats["added"]
-    state["withEmail"] = state.get("withEmail", 0) + stats["withEmail"]
+def record(city: str, area: str, stats: dict, count_tonight: bool = True) -> None:
     detail = f" ({by_category_text(stats['byCategory'])})" if stats["byCategory"] else ""
-    state["done"].append(f"{area}, {city}: +{stats['added']}{detail}")
-    settings_ref().set({"exploreNight": state}, merge=True)
-    activity.log("lead_found", f"Explored {area}, {city}: {stats['added']} new businesses with an email{detail}.")
+    pf = f", {stats['portfolio']} for Portfolio" if stats.get("portfolio") else ""
+    if count_tonight:
+        state = night()
+        state["areas"] += 1
+        state["added"] += stats["added"]
+        state["withEmail"] = state.get("withEmail", 0) + stats["withEmail"]
+        state["done"].append(f"{area}, {city}: +{stats['added']}{detail}{pf}")
+        settings_ref().set({"exploreNight": state}, merge=True)
+    activity.log("lead_found", f"Explored {area}, {city}{'' if count_tonight else ' (asked for)'}: "
+                               f"{stats['added']} new businesses with an email{detail}{pf}.")
+
+
+async def run_now(city: str | None = None) -> str:
+    """"explore now" / "explore Austin now": explore one area right away, at any hour. The night explorer
+    carries on as usual; this doesn't use up tonight's areas. TomTom's daily share still applies."""
+    global _running
+    if busy():
+        run = scanlive.get()
+        where = f" ({run.data.get('place')})" if run and run.data.get("status") == "running" else ""
+        return f"🌍 The explorer is already exploring{where}. Try again in a few minutes, when it's done."
+    if city:
+        note = await prioritise(city)
+        if note.startswith("I couldn't") or "switched off" in note:
+            return note   # not found, or in a country the explorer leaves out
+    _running = asyncio.create_task(_run_one(on_demand=True))
+    nxt = _peek()
+    target = f"{nxt[1]}, {nxt[0]}" if nxt and nxt[1] else (nxt[0] if nxt else "the next city in line")
+    return (f"🌍 Exploring {target} now. It takes a few minutes; the Dashboard shows it live and I'll send "
+            "the results on Telegram.")
+
+
+def _peek() -> tuple[str, str | None] | None:
+    """(city, next area or None if its areas aren't listed yet) the explorer takes next, without changing anything."""
+    nxt = next_area()
+    if nxt is None:
+        return None
+    _, c, i = nxt
+    return c["city"], (c["areas"][i]["name"] if i is not None else None)
+
+
+def plan_text(areas: int = 5, cities: int = 5) -> str:
+    """What the explorer does next: the next city and its next areas, then the cities after it."""
+    find = prefs.finding()
+    wanted, countries = find["categories"], find["countries"]
+    docs = sorted(col("explore").stream(), key=lambda d: (-d.to_dict().get("priority", 0), d.to_dict().get("order", 999)))
+    queue = []
+    for d in docs:
+        c = d.to_dict()
+        if c.get("skipped") or country_of(c) not in countries or c.get("done"):
+            continue
+        left = [a["name"] for a in c.get("areas", []) if pending_cats(a, wanted)]
+        if c.get("areasBuilt") and not left:
+            continue
+        queue.append((c, left))
+    if not queue:
+        return ("🌍 Nothing is queued in " + markets.names(countries) + " yet: the explorer lists the biggest cities on its "
+                "next run. Say “explore now” to start, or “explore Austin now” for a city of your choice.")
+    (first, left), rest = queue[0], queue[1:]
+    where = f"{first['city']} ({markets.MARKETS[country_of(first)]})"
+    if first.get("areasBuilt"):
+        lines = [f"🌍 Next: {where}, {len(left)} areas left. Next areas: {', '.join(left[:areas])}"
+                 + (f" and {len(left) - areas} more" if len(left) > areas else "") + "."]
+    else:
+        lines = [f"🌍 Next: {where}. Its areas get listed when the explorer starts on it."]
+    if rest:
+        lines.append("After that: " + ", ".join(f"{c['city']} ({country_of(c)})" for c, _ in rest[:cities])
+                     + (f" and {len(rest) - cities} more cities" if len(rest) > cities else "") + ".")
+    lines.append(f"The night explorer does {find['areasPerNight']} areas a night (12:30–5 AM IST); "
+                 "“explore now” does one more right away.")
+    return "\n".join(lines)
 
 
 

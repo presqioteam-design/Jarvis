@@ -54,7 +54,8 @@ if something isn't there, say you don't have it. When the admin asks you to DO s
   send <n> | send <n> in <area> | send follow ups | check replies | pause auto | resume auto | auto status
   send report to telegram   (ONLY when the admin asks for the report on Telegram; nothing else ever goes to Telegram)
   show leads in <area> | approve all with email in <area> | scan <area> <n>km (every kind) | scan <kind> in <area> <n>km
-  explore status | pause explore | resume explore | explore <city> next | scan status | usage | help
+  explore status | explore now | explore <city> now | explore plan | pause explore | resume explore
+  | explore <city> next | scan status | usage | help
   lab status | lab day <YYYY-MM-DD, today or yesterday> [stock] | lab check | lab test | lab swing   (the Trading Lab)
   portfolio status | send <n> website emails | pause portfolio | resume portfolio | show website leads in <city>
   | show approved website leads | call list in <city> | check websites of saved leads   (the portfolio campaign)

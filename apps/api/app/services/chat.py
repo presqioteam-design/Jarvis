@@ -50,6 +50,8 @@ or, when the admin clearly asks you to do something, one of these actions:
 {{"reply": "...", "action": {{"name": "report"}}}}   (today's report / overview / summary, shown here)
 {{"reply": "...", "action": {{"name": "report_telegram"}}}}   (send today's full report to Telegram: ONLY when they ask for Telegram)
 {{"reply": "...", "action": {{"name": "explore_status"}}}}   (how the night explorer is doing)
+{{"reply": "...", "action": {{"name": "explore_now", "city": "<city, or null for the next one in line>"}}}}   (explore one area RIGHT NOW, any hour)
+{{"reply": "...", "action": {{"name": "explore_plan"}}}}   (which city and areas the explorer does next, and the cities after)
 {{"reply": "...", "action": {{"name": "list_leads", "area": "<locality or null>", "status": "new|ready|emailed|replied|interested|no_contact"}}}}
 {{"reply": "...", "action": {{"name": "approve", "numbers": [<numbers from the last list>]}}}}
 {{"reply": "...", "action": {{"name": "approve_all", "area": "<locality or null for the whole city>"}}}}
@@ -255,7 +257,9 @@ Kinds: hotels, hospitals, schools, restaurants, factories, retail, IT, offices, 
 
 🌍 Night explorer (finds new businesses of every category 12:30–5 AM, report in the morning)
 • explore status · pause explore / resume explore
-• explore Pune next — put a city first in line
+• explore now — explore the next area right away, at any hour (explore Austin now — that city)
+• explore plan — the next city, its next areas and the cities after it
+• explore Austin next — put a city first in line for tonight
 
 🌐 Portfolio (your web development offer to businesses that need a website)
 • portfolio status — how many need a website, approved, emailed, replied
@@ -295,6 +299,10 @@ COMMANDS = [
     (re.compile(r"^explor(?:e|er|ing)\s+status\??$", re.I), lambda m: {"name": "explore_status"}),
     (re.compile(r"^(pause|stop)\s+explor(?:e|er|ing)[.!]*$", re.I), lambda m: {"name": "explore_on", "on": False}),
     (re.compile(r"^(resume|start)\s+explor(?:e|er|ing)[.!]*$", re.I), lambda m: {"name": "explore_on", "on": True}),
+    (re.compile(r"^explore\s+now[.!]*$|^start\s+explor(?:e|ing)\s+now[.!]*$", re.I), lambda m: {"name": "explore_now", "city": None}),
+    (re.compile(r"^explore\s+(.+?)\s+now[.!]*$", re.I), lambda m: {"name": "explore_now", "city": m[1]}),
+    (re.compile(r"^(?:explor(?:e|er)\s+(?:plan|queue|next)|what'?s\s+next\s+to\s+explore|where\s+(?:will\s+you|do\s+you)\s+explore\s+next)\??$", re.I),
+     lambda m: {"name": "explore_plan"}),
     (re.compile(r"^explore\s+(.+?)\s+next[.!]*$", re.I), lambda m: {"name": "explore_next", "city": m[1]}),
     (re.compile(r"^send\s+(\d+)(?:\s+(?:new\s+)?(?:e-?mails?|mails?))?(?:\s+(?:in|to|from|at)\s+(.+?))?[.!]*$", re.I),
      lambda m: {"name": "send_emails", "count": int(m[1]), "area": m[2]}),
@@ -410,6 +418,8 @@ def run_action(action: dict) -> tuple[bool, str]:
         return False, swing_text()
     if name == "explore_status":
         return False, explore.status()
+    if name == "explore_plan":
+        return False, explore.plan_text()
     if name == "explore_on":
         explore.set_enabled(bool(action.get("on")))
         return False, ("🌍 Explorer is ON: it searches new areas every night from 12:30 AM." if action.get("on")
@@ -552,6 +562,10 @@ def _lab_date(text: str | None) -> str | None:
 
 async def run_action_async(action: dict) -> tuple[bool, str]:
     """run_action, plus the actions that have to wait for an answer (a lab day needs its prices)."""
+    if action.get("name") == "explore_now":
+        city = action.get("city")
+        msg = await explore.run_now(None if str(city).lower() in ("none", "null", "") else str(city))
+        return msg.startswith("🌍 Exploring"), msg
     if action.get("name") == "lab_day":
         from tradinglab.jarvis_api import day_text
         sym = action.get("symbol")

@@ -274,7 +274,8 @@ async def scan_squares(ref, scan: dict, campaign_id: str, city: str, cats: list[
                 raise ScanPaused()
 
 
-async def save_reachable(found: list[dict], campaign_id: str, city: str, fallback_area: str = "") -> list[dict]:
+async def save_reachable(found: list[dict], campaign_id: str, city: str, fallback_area: str = "",
+                         counts: dict | None = None) -> list[dict]:
     """Save the businesses we can email, and return the saved rows.
 
     Websites are read first and only businesses with an email are written: Jarvis can only email,
@@ -299,7 +300,9 @@ async def save_reachable(found: list[dict], campaign_id: str, city: str, fallbac
     crawled = await crawler.crawl_many(sites, on_done=on_site) if sites else {}
     if collect_portfolio:
         # every business the map found, not just these: no website at all is what the portfolio wants
-        await portfolio.collect(found, crawled, city, fallback_area)
+        added = await portfolio.collect(found, crawled, city, fallback_area)
+        if counts is not None:
+            counts["portfolio"] = counts.get("portfolio", 0) + added
     reachable = []
     for h in places.values():
         if not categories.get(h.get("category")).presqio:
