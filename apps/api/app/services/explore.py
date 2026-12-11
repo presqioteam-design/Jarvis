@@ -1,7 +1,9 @@
 """
-The night explorer: Jarvis finds India's biggest cities and their areas on
-OpenStreetMap, then searches a few areas every night (cron, 12:30–5 AM IST)
-for every business category, and saves only businesses it can email.
+The night explorer: Jarvis lists the biggest cities of the countries switched on in Settings
+(the USA, Canada, the UK, Australia and India), finds their areas on OpenStreetMap, then searches
+a few areas every night (cron, 12:30–5 AM IST) for every business category, and saves only
+businesses it can email. Each city doc carries its `country`; cities listed before countries
+existed have none and are in India.
 
 Built to stay inside the free limits:
 - one small doc per city in explore/{city}: name, position, its areas and their progress
@@ -26,7 +28,7 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 from ..config import get_settings
 from ..firebase import col, db
 from ..timeutil import now_local, now_utc
-from . import activity, categories, keepalive, leads, prefs, scanlive, sources, telegram, usage
+from . import activity, categories, keepalive, leads, markets, prefs, scanlive, sources, telegram, usage
 
 log = logging.getLogger(__name__)
 OVERPASS = ["https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass-api.de/api/interpreter",
@@ -106,6 +108,57 @@ FALLBACK_CITIES = [
 ]
 
 
+# The biggest cities abroad (name, lat, lon, population): fixed lists, so listing them needs no
+# OpenStreetMap query. Names are unique across all lists (a city's doc id is its name).
+ABROAD_CITIES = {
+    "US": [
+        ("New York", 40.7128, -74.006, 8_300_000), ("Los Angeles", 34.0522, -118.2437, 3_900_000),
+        ("Chicago", 41.8781, -87.6298, 2_700_000), ("Houston", 29.7604, -95.3698, 2_300_000),
+        ("Phoenix", 33.4484, -112.074, 1_600_000), ("Philadelphia", 39.9526, -75.1652, 1_600_000),
+        ("San Antonio", 29.4241, -98.4936, 1_500_000), ("San Diego", 32.7157, -117.1611, 1_400_000),
+        ("Dallas", 32.7767, -96.797, 1_300_000), ("Austin", 30.2672, -97.7431, 980_000),
+        ("San Jose", 37.3382, -121.8863, 970_000), ("Jacksonville", 30.3322, -81.6557, 950_000),
+        ("Fort Worth", 32.7555, -97.3308, 950_000), ("Columbus", 39.9612, -82.9988, 900_000),
+        ("Charlotte", 35.2271, -80.8431, 880_000), ("Indianapolis", 39.7684, -86.1581, 880_000),
+        ("San Francisco", 37.7749, -122.4194, 810_000), ("Seattle", 47.6062, -122.3321, 750_000),
+        ("Denver", 39.7392, -104.9903, 710_000), ("Washington", 38.9072, -77.0369, 690_000),
+        ("Nashville", 36.1627, -86.7816, 690_000), ("Boston", 42.3601, -71.0589, 650_000),
+        ("Las Vegas", 36.1699, -115.1398, 650_000), ("Portland", 45.5152, -122.6784, 640_000),
+        ("Detroit", 42.3314, -83.0458, 630_000), ("Atlanta", 33.749, -84.388, 500_000),
+        ("Miami", 25.7617, -80.1918, 450_000),
+    ],
+    "CA": [
+        ("Toronto", 43.6532, -79.3832, 2_800_000), ("Montreal", 45.5017, -73.5673, 1_800_000),
+        ("Calgary", 51.0447, -114.0719, 1_300_000), ("Ottawa", 45.4215, -75.6972, 1_000_000),
+        ("Edmonton", 53.5461, -113.4938, 1_000_000), ("Winnipeg", 49.8951, -97.1384, 750_000),
+        ("Mississauga", 43.589, -79.6441, 720_000), ("Vancouver", 49.2827, -123.1207, 660_000),
+        ("Brampton", 43.7315, -79.7624, 650_000), ("Surrey", 49.1913, -122.849, 570_000),
+        ("Hamilton", 43.2557, -79.8711, 570_000), ("Quebec City", 46.8139, -71.208, 550_000),
+        ("Halifax", 44.6488, -63.5752, 440_000), ("Saskatoon", 52.1332, -106.67, 270_000),
+        ("Regina", 50.4452, -104.6189, 230_000),
+    ],
+    "GB": [
+        ("London", 51.5074, -0.1278, 8_900_000), ("Birmingham", 52.4862, -1.8904, 1_140_000),
+        ("Leeds", 53.8008, -1.5491, 790_000), ("Glasgow", 55.8642, -4.2518, 630_000),
+        ("Sheffield", 53.3811, -1.4701, 580_000), ("Manchester", 53.4808, -2.2426, 550_000),
+        ("Edinburgh", 55.9533, -3.1883, 520_000), ("Liverpool", 53.4084, -2.9916, 500_000),
+        ("Bristol", 51.4545, -2.5879, 470_000), ("Leicester", 52.6369, -1.1398, 370_000),
+        ("Coventry", 52.4068, -1.5197, 370_000), ("Cardiff", 51.4816, -3.1791, 360_000),
+        ("Belfast", 54.5973, -5.9301, 340_000), ("Nottingham", 52.9548, -1.1581, 330_000),
+        ("Newcastle upon Tyne", 54.9783, -1.6178, 300_000),
+    ],
+    "AU": [
+        ("Sydney", -33.8688, 151.2093, 5_300_000), ("Melbourne", -37.8136, 144.9631, 5_100_000),
+        ("Brisbane", -27.4698, 153.0251, 2_600_000), ("Perth", -31.9505, 115.8605, 2_100_000),
+        ("Adelaide", -34.9285, 138.6007, 1_400_000), ("Gold Coast", -28.0167, 153.4, 700_000),
+        ("Canberra", -35.2809, 149.13, 460_000), ("Newcastle", -32.9283, 151.7817, 320_000),
+        ("Wollongong", -34.4278, 150.8931, 300_000), ("Geelong", -38.1499, 144.3617, 270_000),
+        ("Hobart", -42.8821, 147.3272, 250_000), ("Townsville", -19.259, 146.8169, 180_000),
+        ("Darwin", -12.4634, 130.8456, 150_000),
+    ],
+}
+
+
 async def city_list() -> list[tuple[str, float, float, int]]:
     """India's cities by population from OpenStreetMap, or the built-in list if it's unreachable."""
     try:
@@ -118,29 +171,45 @@ async def city_list() -> list[tuple[str, float, float, int]]:
     return [(english_name(e["tags"]), e["lat"], e["lon"], population(e["tags"])) for e in ranked] or FALLBACK_CITIES
 
 
-async def build_cities() -> int:
-    """The top cities by population. Cities already scanned as a whole are marked done."""
-    ranked = await city_list()
+def country_of(city: dict) -> str:
+    return city.get("country") or markets.LEGACY
+
+
+async def build_cities(countries: list[str]) -> int:
+    """List the top cities of these countries, taking turns between countries (the USA's first city, then
+    Canada's, the UK's...), so every country gets explored early. Cities already scanned as a whole are
+    marked done. Returns how many were added."""
+    by_country = {c: (await city_list() if c == "IN" else ABROAD_CITIES.get(c, []))[:TOP_CITIES] for c in countries}
     whole_city_scans = {d.to_dict().get("city") for d in col("campaigns").stream() if d.to_dict().get("kind") == "city"}
-    listed = [(c["lat"], c["lon"]) for c in (d.to_dict() for d in col("explore").stream())]
-    batch, seen = db().batch(), set()
-    for name, lat, lon, pop in ranked:
-        # one entry per place: "Bhubaneshwar"/"Bhubaneswar" or an old and new name sit within a few km
-        if name in seen or any(math.hypot(lat - a, (lon - b) * math.cos(math.radians(lat))) * 111 < 8 for a, b in listed):
-            continue
-        listed.append((lat, lon))
-        seen.add(name)
-        ref = col("explore").document(leads.slug(name))
-        if not ref.get().exists:
-            batch.set(ref, {
-                "city": name, "state": "", "lat": lat, "lon": lon,
-                "population": pop, "order": len(seen), "priority": 0,
+    existing = [d.to_dict() for d in col("explore").stream()]
+    listed = [(c["lat"], c["lon"]) for c in existing]
+    names = {leads.slug(c["city"]) for c in existing}
+    batch, added = db().batch(), 0
+    longest = max((len(v) for v in by_country.values()), default=0)
+    for rank in range(longest):
+        for n, country in enumerate(countries):
+            if rank >= len(by_country[country]):
+                continue
+            name, lat, lon, pop = by_country[country][rank]
+            # one entry per place: "Bhubaneshwar"/"Bhubaneswar" or an old and new name sit within a few km
+            if leads.slug(name) in names or any(math.hypot(lat - a, (lon - b) * math.cos(math.radians(lat))) * 111 < 8 for a, b in listed):
+                continue
+            listed.append((lat, lon))
+            names.add(leads.slug(name))
+            batch.set(col("explore").document(leads.slug(name)), {
+                "city": name, "state": "", "country": country, "lat": lat, "lon": lon,
+                "population": pop, "order": 1000 + rank * len(countries) + n, "priority": 0,
                 "areas": [], "areasBuilt": False, "done": name in whole_city_scans, "createdAt": now_utc().isoformat(),
             })
-        if len(seen) >= TOP_CITIES:
-            break
+            added += 1
     batch.commit()
-    return len(seen)
+    return added
+
+
+def unlisted_countries(countries: list[str]) -> list[str]:
+    """Countries switched on that have no city in the explorer's list yet."""
+    have = {country_of(d.to_dict()) for d in col("explore").select(["country"]).stream()}
+    return [c for c in countries if c not in have]
 
 
 def grid_areas(city: dict, km: int) -> list[dict]:
@@ -203,7 +272,7 @@ def pending_cats(area: dict, wanted: list[str]) -> list[str]:
     return [k for k in wanted if k not in done]
 
 
-async def explore_area(city: str, area: dict, cats: list[str]) -> dict:
+async def explore_area(city: str, area: dict, cats: list[str], country: str = markets.LEGACY) -> dict:
     box = leads.square_around(area["lat"], area["lon"], AREA_RADIUS_M)
     found, squares, searched, failed = {}, 0, [], []
     no_credits = False   # no TomTom searches left (credits, or today's share): OpenStreetMap alone covers the area
@@ -216,7 +285,7 @@ async def explore_area(city: str, area: dict, cats: list[str]) -> dict:
             try:
                 while queue and used < MAX_SQUARES_PER_CATEGORY:
                     square = queue.pop(0)
-                    places, full = await sources.tomtom_box(client, square, cat)
+                    places, full = await sources.tomtom_box(client, square, cat, country)
                     used += 1
                     if live:
                         live.map_search(cat.label, n, len(cats), used, len(places))
@@ -249,7 +318,7 @@ async def explore_area(city: str, area: dict, cats: list[str]) -> dict:
     # OpenStreetMap lists many more websites and emails than TomTom for most categories
     if live:
         live.osm()
-    osm = await sources.osm_places(box, [categories.get(k) for k in cats])
+    osm = await sources.osm_places(box, [categories.get(k) for k in cats], country)
     if live:
         live.osm(len(osm))
     for h in osm:
@@ -306,14 +375,17 @@ def night() -> dict:
     return state
 
 
-def next_area(wanted: list[str] | None = None) -> tuple | None:
+def next_area(wanted: list[str] | None = None, countries: list[str] | None = None) -> tuple | None:
     """(city ref, city doc, area index) to explore next: priority cities first, then by size; skipped
-    cities are left out. A city is done when every area has been searched for every kind switched on."""
-    wanted = wanted if wanted is not None else prefs.finding()["categories"]
+    cities, and cities in countries switched off, are left out. A city is done when every area has been
+    searched for every kind switched on."""
+    find = prefs.finding()
+    wanted = wanted if wanted is not None else find["categories"]
+    countries = countries if countries is not None else find["countries"]
     cities = sorted(col("explore").stream(), key=lambda d: (-d.to_dict().get("priority", 0), d.to_dict().get("order", 999)))
     for d in cities:
         c = d.to_dict()
-        if c.get("skipped"):
+        if c.get("skipped") or country_of(c) not in countries:
             continue
         if not c.get("areasBuilt"):
             return d.reference, c, None
@@ -348,11 +420,12 @@ def tick() -> str:
 async def _run_one() -> None:
     async with keepalive.awake():
         try:
-            if not any(True for _ in col("explore").limit(1).stream()):
-                n = await build_cities()
-                activity.log("lead_found", f"Explorer: listed the top {n} cities to explore.")
-            wanted = prefs.finding()["categories"]
-            pick = next_area(wanted)
+            find = prefs.finding()
+            if missing := unlisted_countries(find["countries"]):
+                n = await build_cities(missing)
+                activity.log("lead_found", f"Explorer: listed {n} cities to explore in {markets.names(missing)}.")
+            wanted = find["categories"]
+            pick = next_area(wanted, find["countries"])
             if pick is None:
                 return await telegram.send("🌍 Explorer: every listed city has been explored. Add a city with “explore <city> next”.")
             ref, city, idx = pick
@@ -365,7 +438,7 @@ async def _run_one() -> None:
             cats = pending_cats(area, wanted)
             live = scanlive.start("explorer", f"{area['name']}, {city['city']}", city["city"],
                                   ", ".join(categories.get(k).label.lower() for k in cats))
-            stats = await explore_area(city["city"], area, cats)
+            stats = await explore_area(city["city"], area, cats, country_of(city))
             done_cats = sorted(set(area.get("cats") or (["hotels"] if area.get("status") == "done" else [])) | set(stats["searched"]))
             city["areas"][idx] |= {"status": "done", "cats": done_cats, "doneAt": now_utc().isoformat(),
                                    **{k: v for k, v in stats.items() if k not in ("byCategory", "searched", "failed")}}
@@ -437,6 +510,7 @@ def status() -> str:
     if not cities:
         return "🌍 Explorer hasn't started yet. It runs at night (12:30–5 AM IST) and lists the top cities on its first run."
     find = prefs.finding()
+    cities = [c for c in cities if country_of(c) in find["countries"]]
     done_c = sum(1 for c in cities if c.get("done"))
     areas = [a for c in cities for a in c.get("areas", [])]
     done_a = sum(1 for a in areas if not pending_cats(a, find["categories"]))
@@ -448,7 +522,8 @@ def status() -> str:
     else:
         where = f"{nxt[1]['city']}, next area {nxt[1]['areas'][nxt[2]]['name']}"
     state = night()
-    return (f"🌍 Explorer is {'ON' if find['exploreEnabled'] else 'PAUSED'}: {find['areasPerNight']} areas a night, 12:30–5 AM IST.\n"
+    return (f"🌍 Explorer is {'ON' if find['exploreEnabled'] else 'PAUSED'}: {find['areasPerNight']} areas a night, 12:30–5 AM IST, "
+            f"in {markets.names(find['countries'])}.\n"
             f"Cities: {done_c} of {len(cities)} done · areas explored: {done_a} of {len(areas)} listed so far.\n"
             f"Tonight so far: {state['areas']} areas, {state['added']} new businesses with an email.\nNow on: {where}")
 
@@ -462,30 +537,37 @@ async def prioritise(name: str) -> str:
             d.reference.update({"priority": stamp, "done": False, "skipped": False})
             return f"🌍 {d.to_dict()['city']} is next in line for the explorer (tonight from 12:30 AM)."
     try:
-        place = await sources.geocode(f"{name}, India")
+        place = await sources.geocode(name)
     except ValueError:
         return f"I couldn't find a city called {name} on the map."
-    city = name.strip().title()
+    city = name.split(",")[0].strip().title()
+    note = ""
+    if place["country"] not in prefs.finding()["countries"]:
+        note = f" Note: {markets.MARKETS[place['country']]} is switched off for the explorer in Settings, so switch it on too."
     col("explore").document(leads.slug(city)).set({
-        "city": city, "state": "", "lat": place["lat"], "lon": place["lon"], "population": 500_000, "order": 999,
+        "city": city, "state": "", "country": place["country"], "lat": place["lat"], "lon": place["lon"],
+        "population": 500_000, "order": 999,
         "priority": stamp, "areas": [], "areasBuilt": False, "done": False, "createdAt": now_utc().isoformat(),
     })
-    return f"🌍 Added {city} and put it first in line for the explorer (tonight from 12:30 AM)."
+    return f"🌍 Added {city} ({markets.MARKETS[place['country']]}) and put it first in line for the explorer (tonight from 12:30 AM).{note}"
 
 
 # ── the Settings page ────────────────────────────────────────────────────────
 
 def queue() -> list[dict]:
-    """Every listed city in the order the explorer takes them, with its progress."""
-    wanted = prefs.finding()["categories"]
+    """Every listed city of the countries switched on, in the order the explorer takes them, with its progress."""
+    find = prefs.finding()
+    wanted = find["categories"]
     docs = sorted(col("explore").stream(), key=lambda d: (-d.to_dict().get("priority", 0), d.to_dict().get("order", 999)))
     out = []
     for d in docs:
         c = d.to_dict()
+        if country_of(c) not in find["countries"]:
+            continue
         areas = c.get("areas", [])
         left = [a for a in areas if pending_cats(a, wanted)]
         out.append({
-            "id": d.id, "city": c["city"], "skipped": bool(c.get("skipped")), "prioritised": bool(c.get("priority")),
+            "id": d.id, "city": c["city"], "country": country_of(c), "skipped": bool(c.get("skipped")), "prioritised": bool(c.get("priority")),
             "areasListed": c.get("areasBuilt", False), "areas": len(areas), "areasDone": len(areas) - len(left),
             "next": left[0]["name"] if left else None,
             "found": sum(a.get("added", 0) for a in areas),

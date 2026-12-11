@@ -9,6 +9,8 @@ Vinod with his own email and phone in the text.
   replied to Presqio. The do-not-contact list is shared.
 - Records go to portfolio_messages, so Presqio's counts and daily report don't change.
 - Replies arrive in the same inbox; these are picked out by the threads the portfolio emails started.
+- Like Presqio's: only in the countries switched on here, inside each business's own local sending
+  hours (services/markets.py), with daily limits counted over the last 24 hours.
 """
 
 import asyncio
@@ -16,25 +18,25 @@ import json
 import logging
 import random
 import re
-from datetime import datetime, time, timedelta
+from datetime import timedelta
 
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 from ..config import get_settings
 from ..firebase import col
 from ..timeutil import now_local, now_utc
-from . import activity, gmail, inbox, keepalive, llm, mailer, portfolio, portfolio_emails, prefs, telegram, usage
+from . import activity, gmail, inbox, keepalive, llm, mailer, markets, portfolio, portfolio_emails, prefs, telegram, usage
 
 log = logging.getLogger(__name__)
 PAUSE_SECONDS = (25, 55)
 PITCH_GAP_DAYS = 60
 LOOKBACK_DAYS = 21
 LIMITED_PAUSE = timedelta(minutes=30)
-# the tick cron runs every 30 min, 9:30 AM-8 PM IST, Monday-Saturday
-EARLIEST, LATEST, DAYS = "09:30", "20:00", [0, 1, 2, 3, 4, 5]
+# the tick cron runs every 30 min, all day; hours and days are the business's own local time
+EARLIEST, LATEST, DAYS = prefs.EARLIEST, prefs.LATEST, prefs.DAYS
 MAX_PER_RUN, MAX_DAILY = 10, 60
 DEFAULTS = {"enabled": False, "perRun": 3, "dailyCap": 15, "from": "10:00", "until": "18:00", "days": DAYS,
-            "followUps": True, "followUpDays": [4, 10]}
+            "followUps": True, "followUpDays": [4, 10], "countries": markets.DEFAULT_COUNTRIES}
 PRESQIO_ENGAGED = ("replied", "interested", "demo", "customer")
 
 _running: asyncio.Task | None = None
@@ -74,7 +76,8 @@ def save_settings(patch: dict) -> dict:
         raise ValueError(f"The portfolio limit can't be more than the mailbox's daily limit ({prefs.sending()['dailyCap']}, "
                          "on the Settings page): both campaigns share it.")
     cfg |= {"perRun": int(cfg["perRun"]), "dailyCap": int(cfg["dailyCap"]), "days": days, "followUpDays": [f1, f2],
-            "enabled": bool(cfg["enabled"]), "followUps": bool(cfg["followUps"])}
+            "enabled": bool(cfg["enabled"]), "followUps": bool(cfg["followUps"]),
+            "countries": markets.check_countries(cfg["countries"])}
     prefs.save_portfolio({"sending": {k: cfg[k] for k in DEFAULTS}})
     return settings()
 
@@ -87,6 +90,8 @@ def save_me(patch: dict) -> dict:
         raise ValueError("Add the email address people can write to, like you@gmail.com.")
     if not cur["website"].startswith(("http://", "https://")):
         raise ValueError("The website starts with https://")
+    if len(cur.get("postalAddress", "")) > 200:
+        raise ValueError("Keep the postal address under 200 characters.")
     prefs.save_portfolio({"me": cur})
     return me()
 
@@ -112,8 +117,9 @@ def room_today() -> int:
 # ── who gets emailed ────────────────────────────────────────────────────────
 
 def sent_today() -> int:
-    start = datetime.combine(now_local().date(), time.min, tzinfo=get_settings().tz).isoformat()
-    q = col("portfolio_messages").where(filter=FieldFilter("at", ">=", start)).select(["direction"])
+    """Portfolio emails sent in the last 24 hours."""
+    from . import outreach
+    q = col("portfolio_messages").where(filter=FieldFilter("at", ">=", outreach.day_start())).select(["direction"])
     return sum(1 for m in q.stream() if m.to_dict().get("direction") == "out")
 
 
@@ -140,12 +146,38 @@ def recently_pitched() -> set[str]:
     return out
 
 
+def window() -> dict:
+    c = settings()
+    return {"from": c["from"], "until": c["until"], "days": c["days"], "countries": c["countries"]}
+
+
+def hours_text() -> str:
+    from .outreach import days_text
+    c = settings()
+    return f"{c['from']}–{c['until']} {days_text(c['days'])}, each business's local time ({markets.names(c['countries'])})"
+
+
+def _ready_docs():
+    from .outreach import open_docs
+    w = window()
+    return open_docs("prospects", [FieldFilter("status", "==", "ready"), FieldFilter("reach", "==", "email")], w["countries"], w)
+
+
+def waiting() -> bool:
+    """Any approved business with an email in the countries switched on, at any hour?"""
+    countries = settings()["countries"]
+    q = col("prospects").where(filter=FieldFilter("status", "==", "ready")).where(filter=FieldFilter("reach", "==", "email"))
+    if markets.LEGACY not in countries:
+        q = q.where(filter=FieldFilter("country", "in", countries))
+    return any(True for _ in q.limit(1).stream())
+
+
 def pick_first_emails(count: int) -> list[dict]:
-    """Approved businesses with an email, oldest approval first. Never the same address twice."""
+    """Approved businesses with an email that are inside their sending hours now, oldest approval first.
+    Never the same address twice."""
     if count <= 0:
         return []
-    q = col("prospects").where(filter=FieldFilter("status", "==", "ready")).where(filter=FieldFilter("reach", "==", "email"))
-    ready = sorted(({"id": d.id, **d.to_dict()} for d in q.stream()), key=lambda p: p.get("updatedAt", ""))
+    ready = sorted(({"id": d.id, **d.to_dict()} for d in _ready_docs()), key=lambda p: p.get("updatedAt", ""))
     if not ready:
         return []
     emailed = {d.to_dict()["emailedTo"].lower() for d in col("prospects").where(filter=FieldFilter("emailedTo", ">", ""))
@@ -162,13 +194,15 @@ def pick_first_emails(count: int) -> list[dict]:
     return picked
 
 
-def due_follow_ups(limit: int) -> list[dict]:
+def due_follow_ups(limit: int, any_hour: bool = False) -> list[dict]:
     if limit <= 0:
         return []
     now = now_utc().isoformat()
+    w = window()
     docs = col("prospects").where(filter=FieldFilter("status", "==", "emailed")).stream()
     due = [{"id": d.id, **d.to_dict()} for d in docs]
-    due = [p for p in due if p.get("nextActionAt") and p["nextActionAt"] <= now and p.get("followUps", 0) < 2]
+    due = [p for p in due if p.get("nextActionAt") and p["nextActionAt"] <= now and p.get("followUps", 0) < 2
+           and markets.country_of(p) in w["countries"] and (any_hour or markets.in_hours(markets.tz_of(p), w))]
     for p in due:
         p["to"] = p["emailedTo"]
     return sorted(due, key=lambda p: p["nextActionAt"])[:limit]
@@ -215,11 +249,14 @@ def send_now(count: int) -> str:
         raise ValueError(f"Gmail is refusing to send for now; Jarvis tries again in 30 minutes. Google says: {why}")
     room = room_today()
     if room <= 0:
-        raise ValueError("Today's limit is used (the portfolio's own, or the mailbox's shared with Presqio). More go out tomorrow.")
-    ready = col("prospects").where(filter=FieldFilter("status", "==", "ready")).where(filter=FieldFilter("reach", "==", "email"))
-    if not list(ready.limit(1).stream()):
+        raise ValueError("The daily limit is used (the portfolio's own, or the mailbox's shared with Presqio), counted over "
+                         "the last 24 hours. More go out as that frees up.")
+    if not waiting():
         raise ValueError("No approved businesses with an email are waiting. Approve some on the Portfolio page, "
                          "or say “show website leads” and then “approve 1 3”.")
+    if not any(True for _ in _ready_docs()):
+        raise ValueError(f"None of the approved businesses are inside their sending hours right now ({hours_text()}). "
+                         "Automatic sending emails them when it's their working day.")
     if not _start(_batch(min(count, room), follow_ups=False, heading="📤 Portfolio emails")):
         raise ValueError("A batch is already sending.")
     return f"Sending up to {min(count, room)} now, about 40 seconds apart. Telegram gets the list when it's done."
@@ -228,13 +265,12 @@ def send_now(count: int) -> str:
 def auto_send() -> str:
     """Called by the tick cron every 30 min."""
     c = settings()
-    now = now_local()
     if not c["enabled"]:
         return "off"
     if not mailbox()["connected"]:
         return "mailbox not set up"
-    if now.weekday() not in c["days"] or not (c["from"] <= now.strftime("%H:%M") <= c["until"]):
-        return "outside sending hours"
+    if not markets.open_zones(c["countries"], c):
+        return "outside sending hours in every country"
     if busy():
         return "a batch is already sending"
     if gmail_limited() or outreach_limited():
@@ -269,7 +305,7 @@ async def _batch(room: int, follow_ups: bool, heading: str) -> None:
     failed = failed_f + failed_n
     if failed:
         lines += ["", f"❌ {len(failed)} failed:"] + failed
-    lines += ["", f"Today: {sent_today()} of {settings()['dailyCap']} portfolio emails used."]
+    lines += ["", f"Last 24 hours: {sent_today()} of {settings()['dailyCap']} portfolio emails used."]
     if unread:
         lines += ["", f"⏸ Follow-ups skipped: Gmail won't let me read the inbox to check for replies first. Google says: {unread}"]
     await telegram.send("\n".join(lines))
@@ -285,7 +321,7 @@ async def _send_all(targets: list[dict], step: int | None) -> tuple[list[dict], 
         if gmail_limited() or outreach_limited():
             break
         n = p.get("followUps", 0) + 1 if step is None else step
-        email = portfolio_emails.render(n, p, sender)
+        email = portfolio_emails.render(n, p, sender, markets.country_of(p))
         if n == 0 and not await mailer.accepts_email(p["to"]):
             portfolio.move(p["id"], p, "bounced", {"bounceReason": "domain doesn't receive email", "nextActionAt": None})
             failed.append(f"{p['name']} ({p['to']}): skipped, that domain doesn't receive email")
@@ -419,7 +455,7 @@ def preview(pid: str) -> list[dict]:
     labels = ["First email", "Follow-up 1", "Follow-up 2"]
     sender = me()
     to = p.get("emailedTo") or (p.get("emails") or [""])[0]
-    return [{"label": labels[i], "to": to, **vars(portfolio_emails.render(i, p, sender))} for i in range(3)]
+    return [{"label": labels[i], "to": to, **vars(portfolio_emails.render(i, p, sender, markets.country_of(p)))} for i in range(3)]
 
 
 # ── for chat, voice and Telegram ────────────────────────────────────────────
@@ -438,7 +474,7 @@ def auto_window() -> str:
     days = c["days"]
     day_text = f"{WEEKDAYS[days[0]]}–{WEEKDAYS[days[-1]]}" if days == list(range(days[0], days[-1] + 1)) and len(days) > 2 \
         else ", ".join(WEEKDAYS[d] for d in days)
-    return f"{c['perRun']} every 30 min, {c['from']}–{c['until']} {day_text}, up to {c['dailyCap']} a day"
+    return f"{c['perRun']} every 30 min, {c['from']}–{c['until']} {day_text} each business's local time, up to {c['dailyCap']} a day"
 
 
 def status_text() -> str:
@@ -452,7 +488,7 @@ def status_text() -> str:
         f"🌐 Portfolio (your web development offer): {sum(s.values())} businesses need a website.",
         f"To review {s.get('new', 0)}, approved {s.get('ready', 0)}, emailed {s.get('emailed', 0)}, "
         f"replied {s.get('replied', 0) + s.get('interested', 0)} (interested {s.get('interested', 0)}).",
-        f"Today: {sent_today()} of {settings()['dailyCap']} portfolio emails sent "
+        f"Last 24 hours: {sent_today()} of {settings()['dailyCap']} portfolio emails sent "
         f"({_mailbox_sent_today()} of {prefs.sending()['dailyCap']} from the mailbox in all, Presqio included).",
         f"Auto-send: {'ON, ' + auto_window() if settings()['enabled'] else 'paused'}"
         f"{'; a batch is sending now' if busy() else ''}. Follow-ups due now: {len(due_follow_ups(100))}.",

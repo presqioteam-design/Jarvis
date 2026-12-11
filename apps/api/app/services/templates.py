@@ -66,6 +66,13 @@ Thank you for your time.
 
 SEQUENCE = [FIRST, FOLLOW_UP_1, FOLLOW_UP_2]
 
+# Outside India the same emails, without India's payroll words (PAN, UAN, ESI, loss-of-pay, monthly runs).
+ABROAD = {
+    0: ("Attendance flows straight into monthly payroll and payslips.", "Attendance flows straight into payroll and payslips."),
+    1: ("""If month-end payroll means copying hours from a register, Presqio does that part for you. Attendance from the selfie check-ins goes straight into payroll, with loss-of-pay days suggested automatically and payslips that include PAN, UAN, ESI and bank details.""",
+        """If payroll day means copying hours from a paper register or a spreadsheet, Presqio does that part for you. Hours from the selfie check-ins go straight into payroll, with unpaid days worked out automatically and payslips ready to share."""),
+}
+
 # Presqio's kind of business for each category: the sign-up link carries it, so the trial starts
 # with shifts and leave types that suit them.
 PRESQIO_TYPE = {
@@ -81,14 +88,22 @@ def signup_link(category: str | None) -> str:
 
 
 def render(step: int, hotel: str, area: str, sender: str = "Presqio Team", category: str | None = None,
-           phone: str = PHONE, website: str = WEBSITE) -> Email:
-    """step 0 = first email; 1 and 2 are follow-ups sent as replies in the same thread."""
+           phone: str = PHONE, website: str = WEBSITE, country: str = "IN", postal_address: str = "") -> Email:
+    """step 0 = first email; 1 and 2 are follow-ups sent as replies in the same thread.
+    Outside India the wording drops India's payroll terms, and the postal address goes under the
+    opt-out line (the USA's CAN-SPAM law asks for one)."""
     cat = categories.get(category)
     fields = {"hotel": hotel.strip(), "area": area.strip() or "your area", "signup": signup_link(category), "phone": phone,
               "fit": cat.fit, "place": cat.place, "shifts": cat.shifts, "branch": cat.branch}
     sender = sender if "presqio" in sender.lower() else f"{sender}\nPresqio"
     signature = SIGNATURE.format(sender=sender, phone=phone, website=website)
-    body = SEQUENCE[step].format(**fields, signature=signature, opt_out=OPT_OUT)
+    text = SEQUENCE[step]
+    if country != "IN" and step in ABROAD:
+        text = text.replace(*ABROAD[step])
+    opt_out = OPT_OUT
+    if country != "IN" and postal_address.strip():
+        signature += f"\n{postal_address.strip()}"
+    body = text.format(**fields, signature=signature, opt_out=opt_out)
     subject = f"Staff attendance for {fields['hotel']}"
     return Email(subject=subject if step == 0 else f"Re: {subject}", body=body)
 

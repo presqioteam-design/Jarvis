@@ -95,20 +95,14 @@ def record_run(job: str) -> str | None:
     return prev
 
 
-# The daytime cron runs every 30 minutes, 9:30 AM–8 PM IST, Monday–Saturday (apps/cron/wrangler.toml)
-TICK_FIRST, TICK_LAST, TICK_DAYS = (9, 30), (20, 0), range(0, 6)
+# The tick cron runs every 30 minutes, all day, every day (apps/cron/wrangler.toml)
 GAP_SLACK = timedelta(minutes=10)
 
 
 def _previous_tick_slot(now: datetime) -> datetime:
-    """When the daytime cron should last have run before `now` (local time)."""
+    """When the tick cron should last have run before `now`: the :00 or :30 before it."""
     t = now - timedelta(minutes=30)
-    while True:
-        first = t.replace(hour=TICK_FIRST[0], minute=TICK_FIRST[1], second=0, microsecond=0)
-        last = t.replace(hour=TICK_LAST[0], minute=TICK_LAST[1], second=0, microsecond=0)
-        if t.weekday() in TICK_DAYS and first <= t <= last:
-            return t
-        t = (last if t.weekday() in TICK_DAYS and t > last else (t - timedelta(days=1)).replace(hour=TICK_LAST[0], minute=TICK_LAST[1]))
+    return t.replace(minute=0 if t.minute < 30 else 30, second=0, microsecond=0)
 
 
 def missed_during(start: datetime, end: datetime) -> list[str]:
@@ -119,10 +113,7 @@ def missed_during(start: datetime, end: datetime) -> list[str]:
     t = start
     while t < end:
         hm, wd = t.strftime("%H:%M"), t.weekday()
-        if wd < 6 and "10:00" <= hm < "14:00":
-            hits["automatic emails"] = True
-        if wd < 6 and "09:30" <= hm <= "20:00":
-            hits["reply checks"] = True
+        hits["automatic emails and reply checks"] = True
         if "00:30" <= hm < "05:00":
             hits["the night explorer"] = True
         if wd < 5 and "09:15" <= hm < "15:30":
@@ -161,10 +152,10 @@ def _jobs() -> dict:
     now, local = now_utc(), now_local()
     # when each job should have run in the last ~45 minutes (schedule in apps/cron/wrangler.toml)
     minute = local.hour * 60 + local.minute
-    tick_due = local.weekday() < 6 and 9 * 60 + 30 + 45 <= minute <= 20 * 60
+    tick_due = True
     explore_due = 30 + 45 <= minute <= 5 * 60 + 30
     out = {}
-    for job, label, due in (("tick", "Sending and reply checks (every 30 min, 9:30 AM–8 PM Mon–Sat)", tick_due),
+    for job, label, due in (("tick", "Sending and reply checks (every 30 min, all day)", tick_due),
                             ("explore", "Night explorer (every 30 min, 12:30–5 AM)", explore_due),
                             ("report", "Daily report (7 PM Mon–Sat)", False)):
         last = runs.get(job)

@@ -9,12 +9,12 @@ import time
 
 from ..config import get_settings
 from ..firebase import col
-from . import categories
+from . import categories, markets
 
-# The tick cron runs every 30 min, 9:30 AM–8 PM IST, Monday–Saturday (apps/cron/wrangler.toml),
-# so sending can only happen inside that.
-EARLIEST, LATEST = "09:30", "20:00"
-DAYS = [0, 1, 2, 3, 4, 5]   # Monday–Saturday (Python weekday numbers)
+# The tick cron runs every 30 min, all day, every day (apps/cron/wrangler.toml). Sending hours and days
+# are the business's own local time (services/markets.py): a business is emailed only inside them.
+EARLIEST, LATEST = "07:00", "19:00"
+DAYS = [0, 1, 2, 3, 4, 5]   # Monday–Saturday (Python weekday numbers), the days that can be picked
 # kept below what a free Gmail account can send safely
 MAX_PER_RUN, MAX_DAILY = 20, 150
 
@@ -61,6 +61,7 @@ def sending() -> dict:
         "days": saved.get("days", DAYS),
         "followUps": saved.get("followUps", True),
         "followUpDays": saved.get("followUpDays", [3, 7]),
+        "countries": saved.get("countries", markets.DEFAULT_COUNTRIES),
     }
 
 
@@ -98,6 +99,7 @@ def save_sending(patch: dict) -> dict:
         "perRun": int(cfg["perRun"]), "dailyAuto": int(cfg["dailyAuto"]), "dailyCap": int(cfg["dailyCap"]),
         "from": cfg["from"], "until": cfg["until"], "days": days,
         "followUps": bool(cfg["followUps"]), "followUpDays": [f1, f2],
+        "countries": markets.check_countries(cfg["countries"]),
     }
     _save({"sending": saved, **({"autoSend": bool(patch["enabled"])} if patch.get("enabled") is not None else {})})
     return sending()
@@ -116,6 +118,7 @@ def finding() -> dict:
         "categories": [c.key for c in categories.CATEGORIES if c.key not in off],
         "exploreEnabled": doc.get("exploreEnabled", True),
         "areasPerNight": saved.get("areasPerNight", get_settings().explore_areas_per_night),
+        "countries": saved.get("countries", markets.DEFAULT_COUNTRIES),
     }
 
 
@@ -133,7 +136,8 @@ def save_finding(patch: dict) -> dict:
     areas = int(cfg["areasPerNight"])
     if not 1 <= areas <= MAX_AREAS_PER_NIGHT:
         raise ValueError(f"Areas a night must be 1 to {MAX_AREAS_PER_NIGHT} (the free map searches allow about that many).")
-    _save({"finding": {"off": [k for k in keys if k not in on], "areasPerNight": areas},
+    _save({"finding": {"off": [k for k in keys if k not in on], "areasPerNight": areas,
+                       "countries": markets.check_countries(cfg["countries"])},
            **({"exploreEnabled": bool(patch["exploreEnabled"])} if patch.get("exploreEnabled") is not None else {})})
     return finding()
 
@@ -147,6 +151,8 @@ def emails() -> dict:
         "senderName": saved.get("senderName", get_settings().sender_name),
         "phone": saved.get("phone", presqio.PHONE),
         "website": saved.get("website", presqio.WEBSITE),
+        # the law in the USA (CAN-SPAM) asks for a postal address in emails to businesses there
+        "postalAddress": saved.get("postalAddress", ""),
     }
 
 
@@ -158,6 +164,8 @@ def save_emails(patch: dict) -> dict:
         raise ValueError("Enter a phone number like +91 63093 87321.")
     if not re.fullmatch(r"https?://[^\s/$.?#][^\s]*\.[^\s]{2,}", cfg["website"]):
         raise ValueError("Enter the website as a full address, like https://presqio.pages.dev.")
+    if len(cfg["postalAddress"]) > 200:
+        raise ValueError("Keep the postal address under 200 characters.")
     _save({"emails": cfg})
     return emails()
 

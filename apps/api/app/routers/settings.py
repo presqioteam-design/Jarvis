@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from ..deps import require_user
 from ..config import get_settings
 from ..timeutil import now_local, now_utc
-from ..services import categories, dbusage, explore, health, leads, outreach, prefs, templates, usage
+from ..services import categories, dbusage, explore, health, leads, markets, outreach, prefs, templates, usage
 
 router = APIRouter(prefix="/settings", tags=["settings"], dependencies=[Depends(require_user)])
 
@@ -30,6 +30,7 @@ def _sending_view() -> dict:
         "sentToday": sent_f.result(),
         "limits": {"earliest": prefs.EARLIEST, "latest": prefs.LATEST, "maxPerRun": prefs.MAX_PER_RUN,
                    "maxDaily": prefs.MAX_DAILY, "days": prefs.DAYS},
+        "countries": markets.options(),
     }
 
 
@@ -48,6 +49,7 @@ class SendingIn(BaseModel):
     days: list[int] | None = None
     followUps: bool | None = None
     followUpDays: list[int] | None = Field(default=None, min_length=2, max_length=2)
+    countries: list[str] | None = Field(default=None, max_length=10)
 
 
 @router.post("/sending")
@@ -67,7 +69,8 @@ def _finding_view() -> dict:
     night = night_f.result()
     return {
         "settings": cfg_f.result(),
-        "categories": [{"key": c.key, "label": c.label} for c in categories.CATEGORIES],
+        "categories": [{"key": c.key, "label": c.label, "presqio": c.presqio} for c in categories.CATEGORIES],
+        "countries": markets.options(),
         "maxAreasPerNight": prefs.MAX_AREAS_PER_NIGHT,
         "queue": queue_f.result(),
         "tonight": {"areas": night["areas"], "added": night["added"], "done": night["done"]},
@@ -83,6 +86,7 @@ class FindingIn(BaseModel):
     categories: list[str] | None = Field(default=None, max_length=50)
     exploreEnabled: bool | None = None
     areasPerNight: int | None = None
+    countries: list[str] | None = Field(default=None, max_length=10)
 
 
 @router.post("/finding")
@@ -124,7 +128,7 @@ def skip(body: SkipIn):
 # ── emails ───────────────────────────────────────────────────────────────────
 
 def _emails_view() -> dict:
-    return {"settings": prefs.emails(), "categories": [{"key": c.key, "label": c.label} for c in categories.CATEGORIES]}
+    return {"settings": prefs.emails(), "categories": [{"key": c.key, "label": c.label} for c in categories.CATEGORIES if c.presqio]}
 
 
 @router.get("/emails")
@@ -136,6 +140,7 @@ class EmailsIn(BaseModel):
     senderName: str | None = Field(default=None, max_length=80)
     phone: str | None = Field(default=None, max_length=30)
     website: str | None = Field(default=None, max_length=200)
+    postalAddress: str | None = Field(default=None, max_length=200)
 
 
 @router.post("/emails")
@@ -151,16 +156,19 @@ class PreviewIn(EmailsIn):
     category: str = categories.DEFAULT
     name: str = Field(default="Sunrise Residency", max_length=120)
     area: str = Field(default="Madhapur", max_length=80)
+    country: str | None = Field(default=None, max_length=2)
 
 
 @router.post("/emails/preview")
 def preview(body: PreviewIn):
     """The three emails a business of this kind gets, with the details being edited (not yet saved)."""
-    me = prefs.emails() | {k: v.strip() for k, v in body.model_dump(include={"senderName", "phone", "website"}).items() if v and v.strip()}
+    me = prefs.emails() | {k: v.strip() for k, v in body.model_dump(include={"senderName", "phone", "website", "postalAddress"}).items()
+                           if v and v.strip()}
+    country = body.country if body.country in markets.MARKETS else prefs.sending()["countries"][0]
     out = []
     for step, when in ((0, "First email"), (1, "Follow-up 1"), (2, "Follow-up 2")):
         e = templates.render(step, body.name or "Sunrise Residency", body.area or "Madhapur", me["senderName"], body.category,
-                             me["phone"], me["website"])
+                             me["phone"], me["website"], country=country, postal_address=me["postalAddress"])
         out.append({"label": when, "subject": e.subject, "body": e.body})
     return {"emails": out, "from": f"{me['senderName']} <{get_settings().email_address}>"}
 
@@ -211,8 +219,10 @@ def get_usage():
                                          _pool.submit(prefs.sending))
     ai = ai_f.result()
     meters = [
-        {"key": "emails", "label": "Emails sent", "used": sent_f.result(), "limit": cfg_f.result()["dailyCap"], "resetsAt": midnight_ist,
-         "note": "Your daily limit (Settings → Automatic sending)."},
+        {"key": "emails", "label": "Emails sent, last 24 hours", "used": sent_f.result(), "limit": cfg_f.result()["dailyCap"],
+         "resetsAt": outreach.frees_up_at(),
+         "note": "Your daily limit (Settings → Automatic sending), counted over the last 24 hours: the businesses abroad "
+                 "have their working day during India's night."},
         {"key": "ai", "label": "AI requests", "used": ai["ai"], "limit": usage.limit("ai"), "resetsAt": midnight_ist,
          "note": "Chat, sorting replies, voice notes. Kept well under Gemini's free allowance."},
         {"key": "voiceCalls", "label": "Voice calls", "used": ai["voiceCalls"], "limit": usage.limit("voiceCalls"), "resetsAt": midnight_ist,

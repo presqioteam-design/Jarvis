@@ -10,7 +10,9 @@ Where they come from:
 Stored in prospects/{key}, keyed by phone digits (else the email), so the same business from
 TomTom and OpenStreetMap is one prospect. Per-city counts live in portfolio/{city slug}, updated
 with increments, so the page shows totals without reading every prospect.
-Prospects need an email (to email later) or a phone (the call list); others can't be reached.
+Only small businesses that can be emailed are kept (small_business): an email is needed, and
+chains, hospitals, big employers (factories, corporate offices, supermarkets, IT companies, schools)
+and names that read as a company (Private Limited, Corporation, Holdings...) are left out.
 """
 
 import asyncio
@@ -22,7 +24,7 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 
 from ..firebase import col, db
 from ..timeutil import now_utc
-from . import activity, categories, crawler, keepalive, prefs, site_check, telegram
+from . import activity, categories, crawler, keepalive, markets, prefs, site_check, sources, telegram
 
 log = logging.getLogger(__name__)
 PAGE = 20
@@ -36,6 +38,19 @@ def _digits(phone: str) -> str:
 
 def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "unknown"
+
+
+# names that read as a company rather than a small local business. "Ltd", "LLC" and "Inc" are left in:
+# small shops and tradespeople in the UK and USA use them too.
+CORPORATE_NAME = re.compile(
+    r"\b(private limited|pvt\.?|limited|corporation|corp\.?|plc|holdings?|group|industries|international|"
+    r"global|enterprises|conglomerate|incorporated|multinational|franchise|headquarters|hq)\b", re.I)
+
+
+def small_business(h: dict) -> bool:
+    """A small local business that fits the website offer: not a chain, an institution or a company office."""
+    return (categories.get(h.get("category")).small and not h.get("chain") and not h.get("big")
+            and not CORPORATE_NAME.search(h.get("name") or ""))
 
 
 def key_of(phone: str, emails: list[str]) -> str:
@@ -79,19 +94,24 @@ async def collect(found: list[dict], crawled: dict[str, dict], city: str, fallba
 
 def _collect(found: list[dict], crawled: dict[str, dict], city: str, fallback_area: str) -> int:
     rows: dict[str, dict] = {}
+    left_out: set[str] = set()   # a chain or company on either map stays out, whatever the other map says
     for h in found:
         if not h.get("name"):
             continue
         website = h.get("website") or ""
         info = crawled.get(website, {})
-        group, issues = site_check.classify(website, info.get("home"))
-        if group == "ok":
-            continue
         emails = [e for e in (h.get("emails") or info.get("emails") or []) if crawler.usable(e)]
-        phone = h.get("phone") or info.get("phone") or ""
+        country = h.get("country") or markets.LEGACY
+        phone = h.get("phone") or sources.clean_phone(info.get("phone") or "", country)
         key = key_of(phone, emails)
-        if not key:
-            continue          # no way to reach them
+        if not small_business(h):
+            if key:
+                left_out.add(key)
+                rows.pop(key, None)
+            continue
+        group, issues = site_check.classify(website, info.get("home"))
+        if group == "ok" or not emails or not key or key in left_out:
+            continue          # has a good site, or can't be emailed
         if key in rows:       # the same business from both maps: keep what each one knows
             r = rows[key]
             r["emails"] = r["emails"] or emails
@@ -103,6 +123,7 @@ def _collect(found: list[dict], crawled: dict[str, dict], city: str, fallback_ar
             "name": h["name"], "category": h.get("category") or categories.DEFAULT, "city": city, "area": area,
             "address": h.get("address", ""), "lat": h.get("lat"), "lon": h.get("lon"), "phone": phone,
             "emails": emails, "website": website, "source": h.get("source", ""), "sourceId": h.get("id", ""),
+            "country": country, "tz": markets.tz_name(country, h.get("lat"), h.get("lon")),
             "site": group, "issues": issues,
             "siteRead": {k: home[k] for k in ("status", "https", "mobile", "year", "seconds") if k in home} or None,
         }
@@ -118,7 +139,7 @@ def _collect(found: list[dict], crawled: dict[str, dict], city: str, fallback_ar
     for k, r in rows.items():
         if k in known or _digits(r["phone"]) in blocked or any(e.lower() in blocked for e in r["emails"]):
             continue
-        r |= {"reach": "email" if r["emails"] else "call", "status": "new", "createdAt": now, "updatedAt": now}
+        r |= {"reach": "email", "status": "new", "createdAt": now, "updatedAt": now}
         batch.set(refs[k], r)
         added += 1
         c = _count_key(r, "new")
@@ -319,7 +340,8 @@ def start_check(restart: bool = False) -> bool:
 async def _check_saved_leads() -> None:
     state = dict(prefs.portfolio().get("check") or {})
     state.update(error="", finished=False)
-    fields = ["name", "category", "city", "area", "address", "lat", "lon", "phone", "emails", "website", "source", "status"]
+    fields = ["name", "category", "city", "area", "address", "lat", "lon", "phone", "emails", "website", "source", "status",
+              "country"]
     try:
         async with keepalive.awake():
             while True:

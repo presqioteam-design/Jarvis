@@ -150,7 +150,7 @@ export default function Portfolio() {
         <div>
           <h1 className="title">Portfolio</h1>
           <p className="muted sub">
-            Businesses that need a website: none at all, only a social or listing page, a broken site, or a weak one.
+            Small businesses with an email that need a website: none at all, only a social or listing page, a broken site, or a weak one. Chains and corporate companies are left out.
             Approve the ones to email; Jarvis emails them from your own Gmail and tells you on Telegram when they reply.
           </p>
         </div>
@@ -199,15 +199,6 @@ export default function Portfolio() {
                 <option key={x.key} value={x.key}>{x.label} · {perCategory[x.key] ?? 0}</option>
               ))}
             </select>
-            {tab.key === "review" && (
-              <div className="segmented" role="group" aria-label="How to reach them">
-                {([["", "All"], ["email", "Can email"], ["call", "Call list"]] as [Reach, string][]).map(([k, label]) => (
-                  <button key={k} className={reach === k ? "active" : ""} aria-pressed={reach === k} onClick={() => setParam({ reach: k })}>
-                    {label} <span className="count">{count(tab.statuses, site, k).toLocaleString()}</span>
-                  </button>
-                ))}
-              </div>
-            )}
           </div>
 
           <section className="card table-card">

@@ -88,7 +88,7 @@ export default function Campaigns() {
         </div>
         <div className="field grow">
           <label htmlFor="place">{mode === "city" ? "City" : "Area"}</label>
-          <input id="place" className="input" placeholder={mode === "city" ? "e.g. Hyderabad" : "e.g. Kukatpally, Hyderabad"} value={place} onChange={(e) => setPlace(e.target.value)} />
+          <input id="place" className="input" placeholder={mode === "city" ? "e.g. Austin, Texas or Manchester, UK" : "e.g. Brooklyn, New York"} value={place} onChange={(e) => setPlace(e.target.value)} />
         </div>
         {mode === "spot" && (
           <div className="field">

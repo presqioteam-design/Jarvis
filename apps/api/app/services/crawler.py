@@ -11,7 +11,6 @@ from urllib.parse import urljoin, urlparse
 import httpx
 
 from . import site_check
-from .sources import clean_phone
 
 EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
 TEL_RE = re.compile(r'href=["\']tel:([^"\']+)', re.I)
@@ -35,6 +34,10 @@ AGGREGATORS = (
     "zomato.com", "swiggy.com", "magicpin.in", "dineout.co.in", "eazydiner.com", "practo.com", "lybrate.com",
     "shiksha.com", "collegedunia.com", "indiamart.com", "tradeindia.com", "facebook.com", "instagram.com",
     "linktr.ee", "wa.me", "whatsapp.com", "youtube.com", "twitter.com", "linkedin.com",
+    # abroad: listing, booking and delivery sites
+    "yelp.", "yellowpages.", "yell.com", "nextdoor.com", "houzz.", "angi.com", "thumbtack.com", "zocdoc.com",
+    "healthgrades.com", "opentable.", "doordash.com", "ubereats.com", "grubhub.com", "just-eat.", "deliveroo.",
+    "checkatrade.com", "truelocal.com.au", "hotfrog.", "bbb.org", "squareup.com", "toasttab.com",
 )
 
 
@@ -73,7 +76,8 @@ def contact_links(html: str, base: str) -> list[str]:
 
 
 async def crawl(client: httpx.AsyncClient, website: str) -> dict:
-    """-> {"emails": [...], "phone": "+91..." or "", "home": site_check.read_home(...)}; never raises.
+    """-> {"emails": [...], "phone": the first tel: link as written ("" if none), "home": site_check.read_home(...)};
+    never raises. The phone is formatted later, by whoever knows the business's country.
     "home" describes the home page (or why it didn't load), for the portfolio site check."""
     emails: list[str] = []
     phone = ""
@@ -100,7 +104,7 @@ async def crawl(client: httpx.AsyncClient, website: str) -> dict:
         emails += [e for e in extract_emails(html) if e not in emails]
         if not phone:
             tels = TEL_RE.findall(html)
-            phone = clean_phone(tels[0]) if tels else ""
+            phone = tels[0].strip()[:40] if tels else ""
         if len(seen) == 1:
             pages += contact_links(html, str(r.url))
     return {"emails": emails[:3], "phone": phone, "home": home}

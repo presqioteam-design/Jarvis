@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from ..deps import require_user
-from ..services import categories, portfolio, portfolio_outreach, site_check
+from ..services import categories, markets, portfolio, portfolio_outreach, site_check
 
 router = APIRouter(prefix="/portfolio", tags=["portfolio"], dependencies=[Depends(require_user)])
 
@@ -38,6 +38,7 @@ class SendingIn(BaseModel):
     until: str | None = None
     days: list[int] | None = None
     followUps: bool | None = None
+    countries: list[str] | None = Field(default=None, max_length=10)
     followUpDays: list[int] | None = None
 
 
@@ -46,6 +47,7 @@ class MeIn(BaseModel):
     phone: str | None = None
     email: str | None = None
     website: str | None = None
+    postalAddress: str | None = Field(default=None, max_length=200)
 
 
 class SendNowIn(BaseModel):
@@ -64,6 +66,7 @@ def _overview() -> dict:
         "me": portfolio_outreach.me(),
         "sentToday": portfolio_outreach.sent_today(),
         "busy": portfolio_outreach.busy(),
+        "countries": markets.options(),
         "limits": {"earliest": portfolio_outreach.EARLIEST, "latest": portfolio_outreach.LATEST,
                    "maxPerRun": portfolio_outreach.MAX_PER_RUN, "maxDaily": portfolio_outreach.MAX_DAILY},
     }

@@ -5,6 +5,7 @@ import {
 } from "../lib/api";
 import { ampm, halfHours } from "../lib/format";
 import Icon from "../components/Icon";
+import CountryChips from "../components/CountryChips";
 
 const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -47,7 +48,8 @@ export function PortfolioSendingCard({ view, onChange }: { view: PortfolioView; 
           <p className="muted small">
             Sent from the outreach mailbox ({mailbox.address}) and signed by you, with your own email and phone in the text.
             Replies come back to that inbox and Jarvis tells you on Telegram. Only businesses you approve are emailed, and
-            nobody gets both a Presqio and a portfolio email within 60 days.
+            nobody gets both a Presqio and a portfolio email within 60 days. Emails go out inside the sending hours
+            <strong> in each business's own local time</strong>.
           </p>
         </div>
         <button type="button" role="switch" aria-checked={view.sending.enabled} aria-label="Automatic portfolio emails"
@@ -61,14 +63,19 @@ export function PortfolioSendingCard({ view, onChange }: { view: PortfolioView; 
         <p className="error" role="status">The outreach mailbox isn't set up, so nothing can be sent. See Settings → Connections.</p>
       ) : (
         <p className="muted small">
-          Today: {view.sentToday} of {view.sending.dailyCap} portfolio emails, {mailbox.sharedSentToday} of {mailbox.sharedCap} from
+          Last 24 hours: {view.sentToday} of {view.sending.dailyCap} portfolio emails, {mailbox.sharedSentToday} of {mailbox.sharedCap} from
           the mailbox in all (Presqio included)
-          {view.sending.enabled ? `. Automatic sending is on, ${ampm(view.sending.from)}–${ampm(view.sending.until)}.` : ". Automatic sending is off."}
+          {view.sending.enabled ? `. Automatic sending is on, ${ampm(view.sending.from)}–${ampm(view.sending.until)} their local time.` : ". Automatic sending is off."}
           {view.busy && <> <span className="spinner" /> Sending now…</>}
         </p>
       )}
 
       <div className={`settings-grid ${form.enabled ? "" : "is-off"}`}>
+        <div className="field wide">
+          <span className="label">Countries</span>
+          <CountryChips countries={view.countries} value={form.countries} onChange={(countries) => set({ countries })} label="Countries to email" />
+          <span className="muted small">Only approved businesses in these countries are emailed. Businesses found before countries existed are in India.</span>
+        </div>
         <div className="field">
           <label htmlFor="pf-per-run">Emails each run</label>
           <input id="pf-per-run" className="input" type="number" min={1} max={limits.maxPerRun} value={form.perRun}
@@ -82,13 +89,13 @@ export function PortfolioSendingCard({ view, onChange }: { view: PortfolioView; 
           <span className="muted small">Up to the mailbox's limit ({mailbox.sharedCap}), which Presqio's emails count toward too.</span>
         </div>
         <div className="field">
-          <label htmlFor="pf-from">From</label>
+          <label htmlFor="pf-from">From (their time)</label>
           <select id="pf-from" className="input" value={form.from} onChange={(e) => set({ from: e.target.value })}>
             {times.slice(0, -1).map((t) => <option key={t} value={t}>{ampm(t)}</option>)}
           </select>
         </div>
         <div className="field">
-          <label htmlFor="pf-until">Until</label>
+          <label htmlFor="pf-until">Until (their time)</label>
           <select id="pf-until" className="input" value={form.until} onChange={(e) => set({ until: e.target.value })}>
             {times.filter((t) => t > form.from).map((t) => <option key={t} value={t}>{ampm(t)}</option>)}
           </select>
@@ -143,6 +150,14 @@ export function PortfolioSendingCard({ view, onChange }: { view: PortfolioView; 
           <div className="field">
             <label htmlFor="pf-site">Portfolio website</label>
             <input id="pf-site" className="input" type="url" value={me.website} onChange={(e) => setMe({ ...me, website: e.target.value })} />
+          </div>
+          <div className="field wide">
+            <label htmlFor="pf-postal">Postal address (emails outside India)</label>
+            <input id="pf-postal" className="input" value={me.postalAddress ?? ""} maxLength={200} placeholder="Street, city, PIN, India"
+              onChange={(e) => setMe({ ...me, postalAddress: e.target.value })} />
+            <span className={`small ${(me.postalAddress ?? "").trim() ? "muted" : "warn"}`}>
+              Goes under your signature in emails abroad: the USA's CAN-SPAM law asks for a real postal address.
+            </span>
           </div>
         </div>
         {meChanged && (

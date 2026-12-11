@@ -20,7 +20,9 @@ class Email:
 
 
 DEFAULTS = {"senderName": "Jatoth Vinod", "phone": "+91 63093 87321", "email": "vinodnayakj.321@gmail.com",
-            "website": "https://jatothvinod.services"}
+            "website": "https://jatothvinod.services",
+            # under the signature in emails outside India: the USA's CAN-SPAM law asks for a postal address
+            "postalAddress": ""}
 
 # per kind of business: who looks them up, and what those people want to see
 AUDIENCE: dict[str, tuple[str, str]] = {
@@ -35,6 +37,11 @@ AUDIENCE: dict[str, tuple[str, str]] = {
     "security": ("clients", "your services, the sites you cover and your licences, with a contact form"),
     "gyms": ("members", "your plans, timings, trainers and photos, with a button to call or WhatsApp"),
     "coaching": ("students and parents", "your courses, batches, results and fees, with an enquiry form"),
+    "pros": ("clients", "your services, your team and how to reach you, with a contact form that comes straight to you"),
+    "trades": ("customers", "your services, past jobs, reviews and the areas you cover, with a button to call or ask for a quote"),
+    "auto": ("customers", "your services, prices and opening hours, with a button to call or book a slot"),
+    "health": ("patients", "your treatments, team and opening hours, with a button to call or book an appointment"),
+    "shops": ("customers", "what you sell, photos, opening hours and location, with a button to call or order"),
 }
 DEFAULT_AUDIENCE = ("customers", "your services, timings and location, with a button to call or WhatsApp")
 
@@ -53,6 +60,12 @@ PLATFORMS = {
     "sulekha": "Sulekha", "indiamart": "IndiaMART", "zomato": "Zomato", "swiggy": "Swiggy", "magicpin": "magicpin",
     "lybrate": "Lybrate", "shiksha": "Shiksha", "collegedunia": "Collegedunia", "tradeindia": "TradeIndia",
     "oyo": "OYO", "makemytrip": "MakeMyTrip", "booking.com": "Booking.com", "goibibo": "Goibibo", "tripadvisor": "Tripadvisor",
+    # abroad
+    "yelp": "Yelp", "yellowpages": "Yellow Pages", "yell.com": "Yell", "nextdoor": "Nextdoor", "houzz": "Houzz",
+    "angi.com": "Angi", "thumbtack": "Thumbtack", "zocdoc": "Zocdoc", "healthgrades": "Healthgrades",
+    "opentable": "OpenTable", "doordash": "DoorDash", "ubereats": "Uber Eats", "grubhub": "Grubhub",
+    "just-eat": "Just Eat", "deliveroo": "Deliveroo", "expedia": "Expedia", "checkatrade": "Checkatrade",
+    "truelocal": "True Local", "hotfrog": "Hotfrog", "bbb.org": "the BBB", "squareup": "Square", "toasttab": "Toast",
 }
 
 OPT_OUT = 'If you\'d rather not hear from me, reply "stop" and I won\'t email you again.'
@@ -153,14 +166,17 @@ Thank you for your time.
 SEQUENCE = [FIRST, FOLLOW_UP_1, FOLLOW_UP_2]
 
 
-def render(step: int, p: dict, me: dict | None = None) -> Email:
+def render(step: int, p: dict, me: dict | None = None, country: str = "IN") -> Email:
     """step 0 = first email; 1 and 2 are follow-ups sent as replies in the same thread.
-    `p` is a prospect (name, category, area, site, issues, website); `me` the sender details."""
+    `p` is a prospect (name, category, area, site, issues, website); `me` the sender details.
+    Outside India the postal address goes under the signature."""
     me = DEFAULTS | {k: v for k, v in (me or {}).items() if v}
     audience, shows = AUDIENCE.get(categories.get(p.get("category")).key, DEFAULT_AUDIENCE)
     fields = {"name": p["name"].strip(), "finding": finding(p), "audience": audience, "shows": shows,
               "phone": me["phone"], "email": me["email"], "website": me["website"]}
     signature = SIGNATURE.format(sender=me["senderName"], phone=me["phone"], email=me["email"], website=me["website"])
+    if country != "IN" and me.get("postalAddress", "").strip():
+        signature += f"\n{me['postalAddress'].strip()}"
     subject = subject_for(p)
     body = SEQUENCE[step].format(**fields, signature=signature, opt_out=OPT_OUT)
     return Email(subject=subject if step == 0 else f"Re: {subject}", body=body)

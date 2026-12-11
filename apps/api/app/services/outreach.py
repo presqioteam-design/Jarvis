@@ -1,20 +1,22 @@
 """
-Outreach runs only when the admin asks ("send 10"). Jarvis picks the leads,
-sends one email every 20-45 seconds so Gmail doesn't see a burst, and reports
-the list back on Telegram.
+Presqio's emails: automatic batches (cron every 30 min) and "send 10". Jarvis picks the leads,
+sends one email every 20-45 seconds so Gmail doesn't see a burst, and reports the list back on Telegram.
+
+A business is emailed only inside the sending hours of its own local time, and only in the countries
+switched on in Settings (services/markets.py). Daily limits count the last 24 hours, because the
+businesses' days don't line up with India's.
 """
 
 import asyncio
 import logging
 import random
-from datetime import datetime, time, timedelta
+from datetime import datetime, timedelta
 
 from google.cloud.firestore_v1.base_query import FieldFilter
 
-from ..config import get_settings
 from ..firebase import col
 from ..timeutil import now_local, now_utc
-from . import activity, gmail, inbox, keepalive, leads, mailer, prefs, telegram, templates
+from . import activity, gmail, inbox, keepalive, leads, mailer, markets, prefs, telegram, templates
 
 log = logging.getLogger(__name__)
 PAUSE_SECONDS = (20, 45)
@@ -58,26 +60,67 @@ async def _reported(job) -> None:
             log.exception("Couldn't report the failed batch on Telegram")
 
 
+def day_start() -> str:
+    """Where "a day" of sending starts for the daily limits: 24 hours ago."""
+    return (now_utc() - timedelta(hours=24)).isoformat()
+
+
 def sent_today() -> int:
-    start_of_day = datetime.combine(now_local().date(), time.min, tzinfo=get_settings().tz).isoformat()
+    """Emails the mailbox sent in the last 24 hours (Presqio's and the portfolio's)."""
     # one filter only, so Firestore needs no composite index
-    q = col("messages").where(filter=FieldFilter("at", ">=", start_of_day)).select(["direction"])
+    q = col("messages").where(filter=FieldFilter("at", ">=", day_start())).select(["direction"])
     from . import portfolio_outreach   # the portfolio emails go out from this mailbox too: one account, one limit
     return sum(1 for m in q.stream() if m.to_dict().get("direction") == "out") + portfolio_outreach.sent_today()
 
 
+def open_docs(collection: str, filters: list[FieldFilter], countries: list[str], cfg: dict):
+    """Documents matching `filters` whose business is inside its sending hours right now, in these countries.
+    Read by time zone (only the zones where it's sending time), so closed zones cost no reads. Businesses
+    saved before countries existed (India, no "tz") are read only when India is switched on and open."""
+    zones = markets.open_zones(countries, cfg)
+    base = col(collection)
+    for f in filters:
+        base = base.where(filter=f)
+    for i in range(0, len(zones), 30):   # Firestore takes up to 30 values in an "in" filter
+        for d in base.where(filter=FieldFilter("tz", "in", zones[i:i + 30])).stream():
+            if markets.country_of(d.to_dict()) in countries:
+                yield d
+    if markets.LEGACY in countries and markets.LEGACY_TZ in zones:
+        for d in base.stream():
+            if not d.to_dict().get("tz"):
+                yield d
+
+
+def window() -> dict:
+    """The sending hours and countries in effect for Presqio."""
+    c = prefs.sending()
+    return {"from": c["from"], "until": c["until"], "days": c["days"], "countries": c["countries"]}
+
+
+def frees_up_at() -> str:
+    """When the oldest email of the last 24 hours stops counting (ISO); now if none was sent."""
+    times = [d.to_dict().get("at", "") for name in ("messages", "portfolio_messages")
+             for d in col(name).where(filter=FieldFilter("at", ">=", day_start())).select(["at", "direction"]).stream()
+             if d.to_dict().get("direction") == "out"]
+    oldest = min((t for t in times if t), default="")
+    return (datetime.fromisoformat(oldest) + timedelta(hours=24)).isoformat() if oldest else now_utc().isoformat()
+
+
 def pick_first_emails(count: int, area: str | None) -> list[dict]:
-    """Approved leads first, then unreviewed ones with an email. Never the same address twice."""
+    """Approved leads first, then unreviewed ones with an email, among businesses inside their sending
+    hours right now. Never the same address twice."""
     contacted = {d.to_dict()["emailedTo"] for d in col("leads").where(filter=FieldFilter("emailedTo", ">", "")).select(["emailedTo"]).stream()}
     blocked = {d.id for d in col("dnc").stream()}
     from . import portfolio_outreach   # a business the portfolio emails just reached waits PITCH_GAP_DAYS for Presqio
     picked, seen = [], set(contacted) | portfolio_outreach.recently_pitched()
     area = area.split(",")[0].strip().lower() if area else None   # "Madhapur, Hyderabad" -> "madhapur"
+    w = window()
     for status in ("ready", "new"):
-        # two equality filters: no composite index needed, and only leads with an email are read
-        q = col("leads").where(filter=FieldFilter("status", "==", status)).where(filter=FieldFilter("hasEmail", "==", True))
-        for d in q.stream():
+        # every saved lead has an email; old ones are also marked hasEmail
+        for d in open_docs("leads", [FieldFilter("status", "==", status)], w["countries"], w):
             lead = {"id": d.id, **d.to_dict()}
+            if lead.get("hasEmail") is False:
+                continue
             if area and area not in lead.get("area", "").lower():
                 continue
             to = next((e for e in lead.get("emails", []) if e not in seen and e not in blocked), None)
@@ -90,24 +133,49 @@ def pick_first_emails(count: int, area: str | None) -> list[dict]:
     return picked
 
 
-def due_follow_ups(limit: int) -> list[dict]:
+def due_follow_ups(limit: int, any_hour: bool = False) -> list[dict]:
+    """Follow-ups that are due, for businesses inside their sending hours now (or at any hour: for counting)."""
     now = now_utc().isoformat()
+    w = window()
     docs = col("leads").where(filter=FieldFilter("status", "==", "emailed")).stream()
     due = [{"id": d.id, **d.to_dict()} for d in docs]
-    due = [l for l in due if l.get("nextActionAt") and l["nextActionAt"] <= now and l.get("followUps", 0) < 2]
+    due = [l for l in due if l.get("nextActionAt") and l["nextActionAt"] <= now and l.get("followUps", 0) < 2
+           and markets.country_of(l) in w["countries"] and (any_hour or markets.in_hours(markets.tz_of(l), w))]
     return sorted(due, key=lambda l: l["nextActionAt"])[:limit]
+
+
+def waiting() -> bool:
+    """Is any business in the countries switched on still waiting for a first email (at any hour)?"""
+    countries = prefs.sending()["countries"]
+    for status in ("ready", "new"):
+        q = col("leads").where(filter=FieldFilter("status", "==", status))
+        if markets.LEGACY in countries:   # old leads have no country: any one will do
+            if any(True for _ in q.limit(1).stream()):
+                return True
+        elif any(True for _ in q.where(filter=FieldFilter("country", "in", countries)).limit(1).stream()):
+            return True
+    return False
+
+
+def hours_text() -> str:
+    c = prefs.sending()
+    return f"{c['from']}–{c['until']} {days_text(c['days'])}, each business's local time ({markets.names(c['countries'])})"
 
 
 async def send_first_emails(count: int, area: str | None = None) -> None:
     limit = prefs.sending()["dailyCap"]
     cap = limit - sent_today()
     if cap <= 0:
-        await telegram.send(f"⚠️ Daily limit reached ({limit} emails). I'll send more tomorrow.")
+        await telegram.send(f"⚠️ Daily limit reached ({limit} emails in the last 24 hours). More go out as that frees up.")
         return
     targets = pick_first_emails(min(count, cap), area)
     if not targets:
         where = f" in {area}" if area else ""
-        await telegram.send(f"No leads{where} with an email are left to contact. Run a scan or approve more leads.")
+        if waiting():
+            await telegram.send(f"No leads{where} are inside their sending hours right now ({hours_text()}). "
+                                "They go out when it's their working day.")
+        else:
+            await telegram.send(f"No leads{where} with an email are left to contact. Run a scan or approve more leads.")
         return
     note = f" (capped at today's limit of {limit})" if count > cap else ""
     await telegram.send(f"📤 Sending {len(targets)} emails{note}. About {len(targets) * 32 // 60 + 1} min; I'll send the list when done.")
@@ -131,7 +199,8 @@ async def send_follow_ups(count: int = 50) -> None:
         return
     targets = due_follow_ups(min(count, prefs.sending()["dailyCap"] - sent_today()))
     if not targets:
-        await telegram.send("No follow-ups are due right now.")
+        later = len(due_follow_ups(100, any_hour=True))
+        await telegram.send(f"No follow-ups are due right now{f' inside sending hours ({later} wait for their local hours)' if later else ''}.")
         return
     for t in targets:
         t["to"] = t["emailedTo"]
@@ -166,17 +235,16 @@ def days_text(days: list[int]) -> str:
 
 def auto_window() -> str:
     c = prefs.sending()
-    return f"{c['perRun']} every 30 min, {c['from']}–{c['until']} {days_text(c['days'])}, up to {c['dailyAuto']} a day"
+    return f"{c['perRun']} every 30 min, {hours_text()}, up to {c['dailyAuto']} a day"
 
 
 def auto_send() -> str:
     """Called by the cron every 30 min. Starts a batch, or says why not."""
     c = prefs.sending()
-    now = now_local()
     if not c["enabled"]:
         return "paused"
-    if now.weekday() not in c["days"] or not (c["from"] <= now.strftime("%H:%M") <= c["until"]):
-        return "outside sending hours"
+    if not markets.open_zones(c["countries"], c):
+        return "outside sending hours in every country"
     if busy():
         return "a batch is already sending"
     if gmail_limited():
@@ -196,7 +264,8 @@ async def _auto_batch(room: int, per_run: int, follow_ups: bool) -> None:
         t["to"] = t["emailedTo"]
     first = pick_first_emails(min(per_run, room - len(follow)), None) if room > len(follow) else []
     if not follow and not first:
-        await _nothing_left_once_a_day()
+        if not waiting():
+            await _nothing_left_once_a_day()
         return
     async with keepalive.awake():
         sent_f, failed_f = await _send_all(follow, None)
@@ -227,7 +296,8 @@ async def _send_all(targets: list[dict], step: int | None) -> tuple[list[dict], 
     for i, lead in enumerate(targets):
         n = lead.get("followUps", 0) + 1 if step is None else step
         email = templates.render(n, lead["name"], lead.get("area") or templates.area_from(lead.get("address", "")),
-                                 me["senderName"], lead.get("category"), me["phone"], me["website"])
+                                 me["senderName"], lead.get("category"), me["phone"], me["website"],
+                                 country=markets.country_of(lead), postal_address=me["postalAddress"])
         # a first email to a domain that takes no mail would only bounce (and bounces get Gmail throttled)
         if n == 0 and not await mailer.accepts_email(lead["to"]):
             mark_undeliverable(lead)
@@ -274,7 +344,7 @@ async def _report(groups: list[tuple[str, list[dict]]], failed: list[str]) -> No
             lines += [f"{i}. {l['name']} ({l.get('area') or '?'}): {l['to']}" for i, l in enumerate(sent, 1)]
     if failed:
         lines += ["", f"❌ {len(failed)} failed:"] + failed
-    lines += ["", f"Today: {sent_today()} of {prefs.sending()['dailyCap']} emails used."]
+    lines += ["", f"Last 24 hours: {sent_today()} of {prefs.sending()['dailyCap']} emails used."]
     await telegram.send("\n".join(lines))
 
 

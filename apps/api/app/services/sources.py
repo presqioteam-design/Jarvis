@@ -10,7 +10,7 @@ import re
 import httpx
 
 from ..config import get_settings
-from . import categories, usage
+from . import categories, markets, usage
 from .categories import Category
 
 log = logging.getLogger(__name__)
@@ -20,12 +20,13 @@ OVERPASS = ["https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://
             "https://overpass.private.coffee/api/interpreter"]
 
 
-async def geocode(place: str) -> dict:
-    """'Hyderabad' or 'Madhapur, Hyderabad' -> {label, city, lat, lon, box}. Raises ValueError if not found."""
+async def geocode(place: str, countries: list[str] | None = None) -> dict:
+    """'Austin, Texas' or 'Madhapur, Hyderabad' -> {label, city, country, lat, lon, box}, searched in the
+    countries Jarvis works in (or just `countries`). Raises ValueError if not found."""
     async with httpx.AsyncClient(timeout=20) as client:
         r = await client.get(
             f"{TOMTOM}/geocode/{place}.json",
-            params={"key": get_settings().tomtom_api_key, "countrySet": "IN", "limit": 1},
+            params={"key": get_settings().tomtom_api_key, "countrySet": ",".join(countries or list(markets.MARKETS)), "limit": 1},
         )
         if r.status_code in (403, 429):
             raise _refusal(r)
@@ -35,8 +36,12 @@ async def geocode(place: str) -> dict:
         raise ValueError(f"Couldn't find '{place}' on the map")
     top = results[0]
     bb = top.get("boundingBox") or top["viewport"]
+    country = top["address"].get("countryCode", "")
+    if country not in markets.MARKETS:
+        raise ValueError(f"'{place}' is outside the countries Jarvis searches ({markets.names(list(markets.MARKETS))})")
     return {
-        "label": top["address"]["freeformAddress"],
+        "label": top["address"]["freeformAddress"] + ("" if country == "IN" else f", {top['address'].get('country', country)}"),
+        "country": country,
         "city": top["address"].get("municipality") or place.split(",")[-1].strip(),
         "lat": top["position"]["lat"],
         "lon": top["position"]["lon"],
@@ -101,10 +106,10 @@ async def _tomtom_get(client: httpx.AsyncClient, url: str, params: dict) -> http
     raise TomTomLimit()
 
 
-async def tomtom_box(client: httpx.AsyncClient, box: dict, cat: Category) -> tuple[list[dict], bool]:
+async def tomtom_box(client: httpx.AsyncClient, box: dict, cat: Category, country: str = markets.LEGACY) -> tuple[list[dict], bool]:
     """One category inside one box -> (places, full). TomTom caps a search at 100 results,
     so `full` (any search came back with 100) means: split the box."""
-    params = {"key": get_settings().tomtom_api_key, "countrySet": "IN", "limit": 100,
+    params = {"key": get_settings().tomtom_api_key, "countrySet": country, "limit": 100,
               "topLeft": f"{box['n']},{box['w']}", "btmRight": f"{box['s']},{box['e']}"}
     out, full = {}, False
     for word, ids in cat.tomtom:
@@ -127,10 +132,14 @@ async def tomtom_box(client: httpx.AsyncClient, box: dict, cat: Category) -> tup
                 "area": addr.get("municipalitySubdivision") or addr.get("municipalitySecondarySubdivision") or addr.get("municipality") or "",
                 "lat": x["position"]["lat"],
                 "lon": x["position"]["lon"],
-                "phone": clean_phone(poi.get("phone", "")),
+                "phone": clean_phone(poi.get("phone", ""), country),
                 "website": clean_url(poi.get("url", "")),
                 "emails": [],
                 "category": cat.key,
+                "country": country,
+                # a chain (TomTom names its brand), or a hospital rather than a clinic: not a small business
+                "chain": bool(poi.get("brands")),
+                "big": word == "hospital",
             }
     return list(out.values()), full
 
@@ -138,7 +147,7 @@ async def tomtom_box(client: httpx.AsyncClient, box: dict, cat: Category) -> tup
 OSM_BUDGET_S = 150   # public Overpass servers are often busy: give up after this
 
 
-async def osm_places(box: dict, cats: list[Category]) -> list[dict]:
+async def osm_places(box: dict, cats: list[Category], country: str = markets.LEGACY) -> list[dict]:
     """Named places of these categories from OpenStreetMap (one query for all). Failures return []."""
     rules = [(k, rx) for c in cats for k, rx in c.osm]
     if not rules:
@@ -170,10 +179,14 @@ async def osm_places(box: dict, cats: list[Category]) -> list[dict]:
             "area": tags.get("addr:suburb", ""),
             "lat": pos["lat"],
             "lon": pos["lon"],
-            "phone": clean_phone(tags.get("phone") or tags.get("contact:phone") or ""),
+            "phone": clean_phone(tags.get("phone") or tags.get("contact:phone") or "", country),
             "website": clean_url(tags.get("website") or tags.get("contact:website") or ""),
             "emails": [m.strip().lower() for m in re.split(r"[;,]", email) if "@" in m][:3],
             "category": cat.key,
+            "country": country,
+            # OpenStreetMap marks chain branches with their brand; hospitals and universities are institutions
+            "chain": bool(tags.get("brand") or tags.get("brand:wikidata") or tags.get("operator:wikidata")),
+            "big": tags.get("amenity") in ("hospital", "university") or tags.get("healthcare") == "hospital",
         })
     return out
 
@@ -190,17 +203,9 @@ async def _overpass(query: str) -> list[dict]:
     raise RuntimeError("OpenStreetMap servers are busy")
 
 
-def clean_phone(raw: str) -> str:
-    """Keep the first number, formatted as +91XXXXXXXXXX when it looks Indian."""
-    first = re.split(r"[;,/]", raw)[0]
-    digits = re.sub(r"\D", "", first)
-    if len(digits) == 10:
-        return f"+91{digits}"
-    if len(digits) == 12 and digits.startswith("91"):
-        return f"+{digits}"
-    if len(digits) == 11 and digits.startswith("0"):
-        return f"+91{digits[1:]}"
-    return f"+{digits}" if digits else ""
+def clean_phone(raw: str, country: str = markets.LEGACY) -> str:
+    """Keep the first number, in international form for the business's country."""
+    return markets.clean_phone(raw, country)
 
 
 def clean_url(raw: str) -> str:

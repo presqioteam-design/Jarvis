@@ -15,6 +15,12 @@ export const CATEGORIES = [
   { key: "factories", label: "Factories & warehouses" },
   { key: "retail", label: "Supermarkets & retail" },
   { key: "it", label: "IT & software companies" },
+  // Portfolio only (small businesses for the website offer; never Presqio leads)
+  { key: "pros", label: "Lawyers, accountants & agents" },
+  { key: "trades", label: "Trades & home services" },
+  { key: "auto", label: "Car repair & services" },
+  { key: "health", label: "Dentists, vets & therapists" },
+  { key: "shops", label: "Local shops" },
   { key: "offices", label: "Corporate offices" },
   { key: "security", label: "Security agencies" },
   { key: "gyms", label: "Gyms, salons & spas" },

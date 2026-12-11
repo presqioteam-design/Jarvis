@@ -10,6 +10,7 @@ import { categoryLabel } from "@jarvis/shared";
 import { ampm, halfHours, timeAgo } from "../lib/format";
 import { logOut, useUser } from "../lib/auth";
 import Icon, { type IconName } from "../components/Icon";
+import CountryChips from "../components/CountryChips";
 
 const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -110,8 +111,7 @@ function SendingSection() {
   };
   const times = halfHours(limits.earliest, limits.latest);
   const runs = runsPerDay(form.from, form.until);
-  const possible = runs * form.perRun;
-  const perDay = Math.min(possible, form.dailyAuto, form.dailyCap);
+  const perDay = Math.min(form.dailyAuto, form.dailyCap);
   const days = form.days.length;
 
   async function save() {
@@ -148,7 +148,10 @@ function SendingSection() {
       <div className="settings-head">
         <div>
           <h2 id="sending-title">Automatic sending</h2>
-          <p className="muted small">Jarvis emails businesses on its own every 30 minutes in these hours. Same as “pause auto” / “resume auto” on Telegram.</p>
+          <p className="muted small">
+            Jarvis emails businesses on its own every 30 minutes, inside these hours <strong>in each business's own local time</strong>:
+            a business in Texas gets its email in Texas's morning. Same as “pause auto” / “resume auto” on Telegram.
+          </p>
         </div>
         <button type="button" role="switch" aria-checked={form.enabled} aria-label="Automatic sending" className={`switch ${form.enabled ? "on" : ""}`} onClick={toggle}>
           <span />
@@ -156,6 +159,11 @@ function SendingSection() {
       </div>
 
       <div className={`settings-grid ${form.enabled ? "" : "is-off"}`}>
+        <div className="field wide">
+          <span className="label">Countries</span>
+          <CountryChips countries={view.countries} value={form.countries} onChange={(countries) => set({ countries })} label="Countries to email" />
+          <span className="muted small">Only businesses in these countries are emailed. Businesses found before countries existed are in India.</span>
+        </div>
         <div className="field">
           <label htmlFor="per-run">Emails each run</label>
           <input id="per-run" className="input" type="number" min={1} max={limits.maxPerRun} value={form.perRun}
@@ -163,7 +171,7 @@ function SendingSection() {
           <span className="muted small">1–{limits.maxPerRun}. Jarvis waits 20–45 s between emails.</span>
         </div>
         <div className="field">
-          <label htmlFor="daily-auto">Automatic emails a day</label>
+          <label htmlFor="daily-auto">Automatic emails a day (Presqio)</label>
           <input id="daily-auto" className="input" type="number" min={1} max={form.dailyCap} value={form.dailyAuto}
             onChange={(e) => set({ dailyAuto: Number(e.target.value) })} />
           <span className="muted small">Auto stops here; “send 10” on Telegram can use the rest.</span>
@@ -172,17 +180,17 @@ function SendingSection() {
           <label htmlFor="daily-cap">Daily limit (all emails)</label>
           <input id="daily-cap" className="input" type="number" min={1} max={limits.maxDaily} value={form.dailyCap}
             onChange={(e) => set({ dailyCap: Number(e.target.value) })} />
-          <span className="muted small">Hard limit, protects the Gmail account. Up to {limits.maxDaily}.</span>
+          <span className="muted small">Hard limit for the mailbox, Presqio and Portfolio together, over any 24 hours. Up to {limits.maxDaily}.</span>
         </div>
 
         <div className="field">
-          <label htmlFor="from">From</label>
+          <label htmlFor="from">From (their time)</label>
           <select id="from" className="input" value={form.from} onChange={(e) => set({ from: e.target.value })}>
             {times.slice(0, -1).map((t) => <option key={t} value={t}>{ampm(t)}</option>)}
           </select>
         </div>
         <div className="field">
-          <label htmlFor="until">Until</label>
+          <label htmlFor="until">Until (their time)</label>
           <select id="until" className="input" value={form.until} onChange={(e) => set({ until: e.target.value })}>
             {times.filter((t) => t > form.from).map((t) => <option key={t} value={t}>{ampm(t)}</option>)}
           </select>
@@ -234,13 +242,13 @@ function SendingSection() {
             <strong>Pick at least one day.</strong>
           ) : (
             <>
-              <strong>Up to {perDay} automatic emails a day</strong>, {days === 6 ? "Monday to Saturday" : `${days} day${days > 1 ? "s" : ""} a week`}:
-              {" "}{form.perRun} every 30 min, {runs} runs from {ampm(form.from)} to {ampm(form.until)}.
-              {possible < form.dailyAuto && <span className="warn"> These hours allow only {possible}; widen them or send more per run to reach {form.dailyAuto}.</span>}
+              <strong>Up to {perDay} automatic emails a day</strong>, {days === 6 ? "Monday to Saturday" : days === 5 && !form.days.includes(5) ? "Monday to Friday" : `${days} day${days > 1 ? "s" : ""} a week`}:
+              {" "}{form.perRun} every 30 min while it's {ampm(form.from)} to {ampm(form.until)} where the business is
+              ({runs} runs in each time zone).
               {form.dailyAuto > form.dailyCap && <span className="warn"> Automatic emails can't be more than the daily limit.</span>}
             </>
           )}
-          <div className="muted small">Sent today: {view.sentToday} of {view.settings.dailyCap}.</div>
+          <div className="muted small">Sent in the last 24 hours: {view.sentToday} of {view.settings.dailyCap} (Presqio and Portfolio).</div>
         </div>
       </div>
 
@@ -336,7 +344,8 @@ function FindingSection() {
         <h2 id="finding-title">What to find</h2>
         <p className="muted small">
           The kinds switched on are what “All businesses” scans and the night explorer search for. You can still scan
-          any one kind by naming it, e.g. “scan factories in Patancheru 3km”.
+          any one kind by naming it, e.g. “scan restaurants in Brooklyn 3km”. “Portfolio only” kinds are small businesses
+          for your website offer: they're never emailed about Presqio, and they cost no TomTom searches.
         </p>
       </div>
 
@@ -344,7 +353,7 @@ function FindingSection() {
         {view.categories.map((c) => (
           <label key={c.key} className={`kind ${on.has(c.key) ? "on" : ""}`}>
             <input type="checkbox" checked={on.has(c.key)} onChange={() => toggleKind(c.key)} />
-            <span>{c.label}</span>
+            <span>{c.label}{!c.presqio && <span className="muted small"> · Portfolio only</span>}</span>
           </label>
         ))}
       </div>
@@ -357,7 +366,7 @@ function FindingSection() {
         <div className="settings-head">
           <div>
             <h3>Night explorer</h3>
-            <p className="muted small">Searches new areas of India's biggest cities every night, 12:30–5 AM, and tells you in the morning.</p>
+            <p className="muted small">Searches new areas of the biggest cities in the countries below every night, 12:30–5 AM, and tells you in the morning.</p>
           </div>
           <button type="button" role="switch" aria-checked={form.exploreEnabled} aria-label="Night explorer"
             className={`switch ${form.exploreEnabled ? "on" : ""}`} onClick={toggleExplorer} disabled={busy === "explore"}>
@@ -365,6 +374,11 @@ function FindingSection() {
           </button>
         </div>
         <div className={`explore-row ${form.exploreEnabled ? "" : "is-off"}`}>
+          <div className="field wide">
+            <span className="label">Countries</span>
+            <CountryChips countries={view.countries} value={form.countries} label="Countries to explore"
+              onChange={(countries) => { setNote(""); setForm({ ...form, countries }); }} />
+          </div>
           <div className="field">
             <label htmlFor="areas-night">Areas a night</label>
             <select id="areas-night" className="input" value={form.areasPerNight}
@@ -383,7 +397,7 @@ function FindingSection() {
       <div className="settings-actions">
         <button className="btn" type="button" disabled={!changed || !!busy} onClick={() => { setForm(view.settings); setError(""); }}>Undo changes</button>
         <button className="btn primary" type="button" disabled={!changed || !!busy || form.categories.length === 0}
-          onClick={() => act("save", () => saveFinding({ categories: form.categories, areasPerNight: form.areasPerNight }))}>
+          onClick={() => act("save", () => saveFinding({ categories: form.categories, areasPerNight: form.areasPerNight, countries: form.countries }))}>
           {busy === "save" ? "Saving…" : "Save"}
         </button>
       </div>
@@ -392,7 +406,7 @@ function FindingSection() {
         <h3>City queue</h3>
         <p className="muted small">The explorer works down this list. Move a city to the front, skip one, or add a new one.</p>
         <form className="add-city" onSubmit={addCity}>
-          <input className="input" placeholder="Add a city, e.g. Warangal" value={newCity} onChange={(e) => setNewCity(e.target.value)} aria-label="City to add" />
+          <input className="input" placeholder="Add a city, e.g. Austin, Texas" value={newCity} onChange={(e) => setNewCity(e.target.value)} aria-label="City to add" />
           <button className="btn" type="submit" disabled={!newCity.trim() || !!busy}>{busy === "add" ? "Adding…" : "Add and put first"}</button>
         </form>
         {note && <p className="saved-note">{note}</p>}
@@ -403,7 +417,7 @@ function FindingSection() {
               <li key={c.id} className={c.skipped ? "skipped" : ""}>
                 <span className="q-num">{i + 1}</span>
                 <div className="q-main">
-                  <div className="q-name">{c.city}{c.skipped && <span className="cat-tag muted-tag">Skipped</span>}</div>
+                  <div className="q-name">{c.city} <span className="muted small">· {c.country}</span>{c.skipped && <span className="cat-tag muted-tag">Skipped</span>}</div>
                   <div className="muted small">
                     {!c.areasListed ? "Areas get listed when the explorer reaches it"
                       : c.areasDone === c.areas ? `All ${c.areas} areas searched`
@@ -436,7 +450,7 @@ function EmailsSection() {
   const [view, setViewState] = useState<EmailsView | null>(lastEmails);
   const [form, setForm] = useState<EmailSettings | null>(lastEmails?.settings ?? null);
   const [kind, setKind] = useState("hotels");
-  const [sample, setSample] = useState({ name: "Sunrise Residency", area: "Madhapur" });
+  const [sample, setSample] = useState({ name: "Sunrise Residency", area: "Downtown Austin" });
   const [step, setStep] = useState(0);
   const [preview, setPreview] = useState<EmailPreview | null>(null);
   const [busy, setBusy] = useState(false);
@@ -533,6 +547,15 @@ function EmailsSection() {
           <label htmlFor="website">Website</label>
           <input id="website" className="input" type="url" value={form.website} onChange={(e) => set({ website: e.target.value })} />
           <span className="muted small">In the signature.</span>
+        </div>
+        <div className="field wide">
+          <label htmlFor="postal">Postal address (emails outside India)</label>
+          <input id="postal" className="input" value={form.postalAddress} maxLength={200} placeholder="Street, city, PIN, India"
+            onChange={(e) => set({ postalAddress: e.target.value })} />
+          <span className={`small ${form.postalAddress.trim() ? "muted" : "warn"}`}>
+            Goes under the signature in emails to businesses abroad. The USA's CAN-SPAM law asks for a real postal address
+            in business emails; a P.O. box or a registered office works too.
+          </span>
         </div>
       </div>
 

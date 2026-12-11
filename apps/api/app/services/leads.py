@@ -21,7 +21,7 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 
 from ..firebase import col, db
 from ..timeutil import now_utc
-from . import activity, categories, crawler, keepalive, portfolio, prefs, scanlive, sources, telegram, usage
+from . import activity, categories, crawler, keepalive, markets, portfolio, prefs, scanlive, sources, telegram, usage
 
 log = logging.getLogger(__name__)
 SAME_PLACE_M = 200      # two results this close with similar names are one hotel
@@ -131,22 +131,23 @@ async def _run_campaign(campaign_id: str) -> None:
             box = square_around(place["lat"], place["lon"], radius) if radius else place["box"]
             city = place["city"]
             camp["scan"]["queue"] = grid(box, START_SQUARE_KM)
-            camp["box"], camp["name"] = box, place["label"]
+            camp["box"], camp["name"], camp["country"] = box, place["label"], place["country"]
             live.data.update(place=place["label"], city=city)
             ref.update({
-                "city": city, "box": box, "name": place["label"],
+                "city": city, "box": box, "name": place["label"], "country": place["country"],
                 "area": {"label": place["label"], "lat": place["lat"], "lon": place["lon"], "radiusM": radius},
                 "scan.queue": camp["scan"]["queue"],
             })
 
         scan = camp["scan"]
+        country = camp.get("country") or markets.LEGACY   # searches from before countries were in India
         if scan["phase"] == "map":
-            await scan_squares(ref, scan, campaign_id, city, cats)
+            await scan_squares(ref, scan, campaign_id, city, cats, country)
             scan["phase"] = "osm"
             ref.update({"scan.phase": "osm"})
         if scan["phase"] == "osm":
             live.osm()
-            osm = await sources.osm_places(camp["box"], cats)
+            osm = await sources.osm_places(camp["box"], cats, country)
             live.osm(len(osm))
             await add_osm(osm, campaign_id, city, camp["box"])
             ref.update({"scan.phase": "websites"})
@@ -220,7 +221,8 @@ def width_km(box: dict) -> float:
     return (box["e"] - box["w"]) * 111 * math.cos(math.radians(box["s"]))
 
 
-async def scan_squares(ref, scan: dict, campaign_id: str, city: str, cats: list[categories.Category]) -> None:
+async def scan_squares(ref, scan: dict, campaign_id: str, city: str, cats: list[categories.Category],
+                       country: str = markets.LEGACY) -> None:
     """Every category in each square. Raises ScanPaused (progress saved) when this run's share of
     TomTom's free daily searches is used, or TomTom refuses; Resume carries on from the same square."""
     queue, pending, searches = scan["queue"], [], 0
@@ -242,7 +244,7 @@ async def scan_squares(ref, scan: dict, campaign_id: str, city: str, cats: list[
             live = scanlive.get()
             try:
                 for i, cat in enumerate(todo):
-                    places, full = await sources.tomtom_box(client, box, cat)
+                    places, full = await sources.tomtom_box(client, box, cat, country)
                     if live:
                         live.map_search(cat.label, i, len(todo), scan["squaresDone"] + 1, len(places))
                     searches += len(cat.tomtom)
@@ -278,10 +280,12 @@ async def save_reachable(found: list[dict], campaign_id: str, city: str, fallbac
     Websites are read first and only businesses with an email are written: Jarvis can only email,
     and this keeps database writes (and reads, which happen only for these) low. Businesses already
     saved, and addresses on the do-not-contact list, are skipped."""
-    places = {h["id"]: h for h in found if h["name"] and (h["emails"] or h["website"])}
+    collect_portfolio = portfolio.enabled()
+    # the Portfolio-only kinds (trades, local shops...) are read only for the portfolio list
+    places = {h["id"]: h for h in found if h["name"] and (h["emails"] or h["website"])
+              and (collect_portfolio or categories.get(h.get("category")).presqio)}
     sites = list({h["website"] for h in places.values() if not h["emails"] and not crawler.is_aggregator(h["website"])})
     # the portfolio list also wants to know whether sites that already gave an email are any good
-    collect_portfolio = portfolio.enabled()
     if collect_portfolio:
         sites = list({*sites, *(h["website"] for h in places.values() if h["emails"] and portfolio.needs_reading(h))})
     live = scanlive.get()
@@ -298,10 +302,14 @@ async def save_reachable(found: list[dict], campaign_id: str, city: str, fallbac
         await portfolio.collect(found, crawled, city, fallback_area)
     reachable = []
     for h in places.values():
+        if not categories.get(h.get("category")).presqio:
+            continue   # a Portfolio-only kind: never a Presqio lead
         info = crawled.get(h["website"], {})
         emails = [e for e in (h["emails"] or info.get("emails", [])) if crawler.usable(e)]
         if emails:
-            reachable.append(h | {"emails": emails, "phone": h["phone"] or info.get("phone", "")})
+            country = h.get("country") or markets.LEGACY
+            reachable.append(h | {"emails": emails, "country": country,
+                                  "phone": h["phone"] or sources.clean_phone(info.get("phone", ""), country)})
     if not reachable:
         if live:
             live.saved([])
@@ -330,6 +338,7 @@ async def save_reachable(found: list[dict], campaign_id: str, city: str, fallbac
             "campaignId": campaign_id, "name": h["name"], "address": h["address"], "lat": h["lat"], "lon": h["lon"],
             "city": city, "area": area, "areaKey": area_key(city, area), "category": h.get("category", categories.DEFAULT),
             "phone": h["phone"], "website": h["website"], "emails": h["emails"], "hasEmail": True, "source": h["source"],
+            "country": h["country"], "tz": markets.tz_name(h["country"], h["lat"], h["lon"]),
             "status": "new", "crawled": True, "followUps": 0, "createdAt": now, "updatedAt": now,
         }
         batch.set(col("leads").document(h["id"]), row)

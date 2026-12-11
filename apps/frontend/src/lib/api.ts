@@ -82,24 +82,28 @@ export type SendingSettings = {
   days: number[];          // 0 = Monday … 5 = Saturday
   followUps: boolean;
   followUpDays: [number, number];
+  countries: string[];     // "US", "CA", "GB", "AU", "IN": hours and days are each business's local time
 };
+export type Country = { code: string; name: string };
 export type SendingView = {
   settings: SendingSettings;
   runsPerDay: number;
   sentToday: number;
   limits: { earliest: string; latest: string; maxPerRun: number; maxDaily: number; days: number[] };
+  countries: Country[];
 };
 export const getSending = () => call<SendingView>("/settings/sending");
 export const saveSending = (patch: Partial<SendingSettings>) => call<SendingView>("/settings/sending", patch);
 
-export type FindingSettings = { categories: string[]; exploreEnabled: boolean; areasPerNight: number };
+export type FindingSettings = { categories: string[]; exploreEnabled: boolean; areasPerNight: number; countries: string[] };
 export type ExploreCity = {
-  id: string; city: string; skipped: boolean; prioritised: boolean; areasListed: boolean;
+  id: string; city: string; country: string; skipped: boolean; prioritised: boolean; areasListed: boolean;
   areas: number; areasDone: number; next: string | null; found: number;
 };
 export type FindingView = {
   settings: FindingSettings;
-  categories: { key: string; label: string }[];
+  categories: { key: string; label: string; presqio: boolean }[];
+  countries: Country[];
   maxAreasPerNight: number;
   queue: ExploreCity[];
   tonight: { areas: number; added: number; done: string[] };
@@ -109,7 +113,7 @@ export const saveFinding = (patch: Partial<FindingSettings>) => call<FindingView
 export const prioritiseCity = (city: string) => call<FindingView & { note: string }>("/settings/explore/prioritise", { city });
 export const skipCity = (id: string, skipped: boolean) => call<FindingView>("/settings/explore/skip", { id, skipped });
 
-export type EmailSettings = { senderName: string; phone: string; website: string };
+export type EmailSettings = { senderName: string; phone: string; website: string; postalAddress: string };
 export type EmailsView = { settings: EmailSettings; categories: { key: string; label: string }[] };
 export type EmailPreview = { from: string; emails: { label: string; subject: string; body: string }[] };
 export const getEmails = () => call<EmailsView>("/settings/emails");
@@ -167,9 +171,9 @@ export type PortfolioCity = {
 export type PortfolioCheck = { running: boolean; checked: number; added: number; finished: boolean; finishedAt: string | null; error: string };
 export type PortfolioSending = {
   enabled: boolean; perRun: number; dailyCap: number; from: string; until: string; days: number[];
-  followUps: boolean; followUpDays: [number, number];
+  followUps: boolean; followUpDays: [number, number]; countries: string[];
 };
-export type PortfolioMe = { senderName: string; phone: string; email: string; website: string };
+export type PortfolioMe = { senderName: string; phone: string; email: string; website: string; postalAddress: string };
 export type PortfolioView = {
   collect: boolean;
   check: PortfolioCheck;
@@ -181,6 +185,7 @@ export type PortfolioView = {
   me: PortfolioMe;
   sentToday: number;
   busy: boolean;
+  countries: Country[];
   limits: { earliest: string; latest: string; maxPerRun: number; maxDaily: number };
 };
 export type Prospect = {
