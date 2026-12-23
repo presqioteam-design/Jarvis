@@ -60,7 +60,7 @@ async def transcript(body: TranscriptIn):
         s["transcript"] = s.get("transcript", [])[-300:]
         if body.ended:
             session.close(s, body.ended)
-        session.save(s)
+        tools.save_later(s)
     return {"ok": True}
 
 

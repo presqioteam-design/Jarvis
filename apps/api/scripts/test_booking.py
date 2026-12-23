@@ -113,12 +113,14 @@ TOMORROW = (parse.now().date() + timedelta(days=1)).isoformat()
 # ── helpers ─────────────────────────────────────────────────────────────────
 
 def reset():
+    tools._seq.clear(); tools._written.clear()
     DB.clear(); SENT.clear(); ALERTS.clear(); session._cache.clear()
     MODE.update(booking="ok", price="ok")
 
 
 async def step(sid, name, **args):
     out = await tools.run(sid, name, args)
+    await tools.flush()
     return out["view"]
 
 
@@ -360,8 +362,11 @@ async def price_check():
 async def public_line():
     print("Public booking page")
     reset()
-    session._cache["w000000000001"] = session._new("w000000000001", "public")
-    v = await step("w000000000001", "booking_update", phone="07915902947")
+    from app.booking import public
+    sid = tools.active_sid("w000000000001", "public")              # exactly as /public/booking/tool does
+    v = (await tools.run(sid, "booking_update", {"phone": "07915902947"}, "public"))["view"]
+    await tools.flush()
+    check("public session is marked public", DB["booking_sessions/" + sid]["channel"] == "public")
     check("public caller isn't recognised from a number they say", "Amy" not in str(v["known"]), v["known"])
     check("so their name is asked", v["next"].get("slot") == "name", v["next"])
 

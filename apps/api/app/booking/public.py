@@ -109,7 +109,7 @@ async def tool(body: ToolIn):
         raise HTTPException(429, "This call has made too many steps.")
     if len(str(body.args)) > 2000:
         raise HTTPException(413, "Too much detail in one step.")
-    out = await tools.run(tools.active_sid(body.session_id), body.name, body.args, "public")
+    out = await tools.run(tools.active_sid(body.session_id, "public"), body.name, body.args, "public")
     return out
 
 
@@ -123,7 +123,7 @@ class TranscriptIn(BaseModel):
 @router.post("/transcript")
 async def transcript(body: TranscriptIn):
     _check(body.session_id, body.ticket)
-    sid = tools.active_sid(body.session_id)
+    sid = tools.active_sid(body.session_id, "public")
     async with session.lock(sid):
         s = session.load(sid, "public")
         if not s.get("events"):        # nothing was booked on this call: don't keep its chatter
@@ -135,5 +135,5 @@ async def transcript(body: TranscriptIn):
         s["transcript"] = s.get("transcript", [])[-300:]
         if body.ended:
             session.close(s, body.ended)
-        session.save(s)
+        tools.save_later(s)
     return {"ok": True}

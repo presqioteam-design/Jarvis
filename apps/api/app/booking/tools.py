@@ -6,8 +6,10 @@ Everything else (remembering, checking, the route, the fare, what to ask next, b
 session.py, and every answer carries the whole booking plus the single next step.
 """
 
+import asyncio
 import json
 import logging
+import threading
 import re
 
 from . import client, quote, session
@@ -195,6 +197,8 @@ async def run(sid: str, name: str, args: dict, channel: str = "voice") -> dict:
     """{"result": what the model reads, "view": the same for the screen}"""
     async with session.lock(sid):
         s = session.load(sid, channel)
+        if channel == "public":   # a customer on /book, whatever loaded this session first: never recognised by phone
+            s["channel"] = "public"
         session.event(s, "tool", name=name, args=args)
         try:
             if not client.configured():
@@ -220,8 +224,41 @@ async def run(sid: str, name: str, args: dict, channel: str = "voice") -> dict:
             v = session.view(s) | {"error": "Something went wrong on our side; nothing was booked." +
                                    (" Try the same step once more." if n < 2 else " Tell the admin it couldn't be done and to book it in Orion.")}
         session.event(s, "result", state=v.get("state"), next=(v.get("next") or {}).get("action"))
-        session.save(s)
+        save_later(s)   # the answer goes back now; the database write happens alongside
         return {"result": _for_model(v), "view": v, "session_id": v.get("session_id", sid)}
+
+
+_saving: set = set()
+_seq: dict[str, int] = {}
+_written: dict[str, int] = {}
+_write_lock = threading.Lock()
+
+
+def _save(snap: dict, n: int) -> None:
+    with _write_lock:
+        if n <= _written.get(snap["id"], 0):
+            return            # a newer step already wrote
+        try:
+            session.save(snap)
+            _written[snap["id"]] = n
+        except Exception as e:   # e.g. the database's free quota: the call carries on from memory
+            log.warning("Couldn't save booking session %s: %s", snap.get("id"), e)
+
+
+def save_later(s: dict) -> None:
+    """Write the session to the database in the background (it's also kept in memory). A numbered snapshot,
+    so two quick writes can't land out of order. Call inside the session's lock."""
+    s["events"] = s["events"][-400:]
+    _seq[s["id"]] = n = _seq.get(s["id"], 0) + 1
+    snap = json.loads(json.dumps(s, default=str))
+    _saving.add(task := asyncio.create_task(asyncio.to_thread(_save, snap, n)))
+    task.add_done_callback(_saving.discard)
+
+
+async def flush() -> None:
+    """Wait for background saves (tests, shutdown)."""
+    if _saving:
+        await asyncio.gather(*list(_saving), return_exceptions=True)
 
 
 def _new_booking(s: dict, sid: str, channel: str) -> dict:
@@ -238,11 +275,11 @@ def _new_booking(s: dict, sid: str, channel: str) -> dict:
     return session.view(s2) | {"note": "New booking started for the same customer, unless they say otherwise.", "session_id": sid2}
 
 
-def active_sid(sid: str) -> str:
-    """A call can hold several bookings: steps go to the newest one."""
-    s = session.load(sid)
+def active_sid(sid: str, channel: str = "voice") -> str:
+    """A call can hold several bookings: steps go to the newest one. channel: where a new session comes from."""
+    s = session.load(sid, channel)
     seen = 0
     while s.get("child") and seen < 20:
         sid, seen = s["child"], seen + 1
-        s = session.load(sid)
+        s = session.load(sid, channel)
     return sid

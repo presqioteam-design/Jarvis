@@ -190,9 +190,10 @@ async def mint(mode: str) -> tuple[str | None, str]:
         # end your turn after a short pause even with background noise, so Jarvis doesn't keep waiting;
         # 900 ms rather than shorter, so a pause while reading out a phone number or postcode doesn't cut it in half
         "realtimeInputConfig": {"automaticActivityDetection": {
-            "endOfSpeechSensitivity": "END_SENSITIVITY_LOW" if mode == "booking" else "END_SENSITIVITY_HIGH",
-            # booking callers read out numbers with pauses between groups: give them longer before the turn ends
-            "silenceDurationMs": 1200 if mode == "booking" else 900,
+            # quick turn-taking: Sophie replies as soon as the caller stops. A phone number read out in groups
+            # may arrive in pieces; the backend joins them (session._phone_piece), so no long wait is needed
+            "endOfSpeechSensitivity": "END_SENSITIVITY_HIGH",
+            "silenceDurationMs": 800 if mode == "booking" else 900,
             # booking calls: only clear, close speech counts as the caller starting to talk, so a cough, a TV
             # or someone in the background doesn't cut Sophie off mid-sentence (the browser also gates far voices)
             **({"startOfSpeechSensitivity": "START_SENSITIVITY_LOW", "prefixPaddingMs": 200} if mode == "booking" else {})}},

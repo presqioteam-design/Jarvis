@@ -478,14 +478,17 @@ async def _route(slots: dict) -> dict:
     legs = [leg(slots["pickup"], slots["dropoff"], slots["date"], slots["time"])]
     if slots.get("journey_type") == "Return":
         legs.append(leg(slots["dropoff"], slots["pickup"], slots.get("return_date") or slots["date"], slots["return_time"]))
-    for L in legs:
+    async def fill(L: dict) -> None:
+        # the three drives of a leg at once (they don't depend on each other): one wait instead of three
         at = parse.when(L["date"], L["time"])
-        L["ride"] = await geo.drive(L["pickup"], L["dropoff"], at)
         if depot:
-            L["to_pickup"] = await geo.drive(depot, L["pickup"], at - timedelta(minutes=30))
-            L["to_depot"] = await geo.drive(L["dropoff"], depot, at + timedelta(minutes=L["ride"]["minutes"]))
+            L["ride"], L["to_pickup"], L["to_depot"] = await asyncio.gather(
+                geo.drive(L["pickup"], L["dropoff"], at), geo.drive(depot, L["pickup"], at - timedelta(minutes=30)),
+                geo.drive(L["dropoff"], depot, at))
         else:
+            L["ride"] = await geo.drive(L["pickup"], L["dropoff"], at)
             L["to_pickup"] = L["to_depot"] = {"miles": 0, "minutes": 0}
+    await asyncio.gather(*(fill(L) for L in legs))
     return {"outbound": legs[0], "return": legs[1] if len(legs) > 1 else None}
 
 
