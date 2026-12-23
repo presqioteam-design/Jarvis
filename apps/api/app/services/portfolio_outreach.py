@@ -301,7 +301,8 @@ async def _batch(room: int, follow_ups: bool, heading: str) -> None:
     lines = [f"{heading}, {now_local().strftime('%I:%M %p').lstrip('0')}"]
     for title, sent in ((f"New ({len(sent_n)}):", sent_n), (f"Follow-ups ({len(sent_f)}):", sent_f)):
         if sent:
-            lines += [title] + [f"{i}. {p['name']} ({p.get('area') or '?'}): {p['to']}" for i, p in enumerate(sent, 1)]
+            lines += [title] + [f"{i}. {p['name']} ({p.get('area') or '?'}): {p['to']}\n    sent {p['sentLocal']} their time"
+                                for i, p in enumerate(sent, 1)]
     failed = failed_f + failed_n
     if failed:
         lines += ["", f"❌ {len(failed)} failed:"] + failed
@@ -344,6 +345,9 @@ async def _send_all(targets: list[dict], step: int | None) -> tuple[list[dict], 
                 break
             continue
         _record(p, n, email, msg_id, thread_id, gaps)
+        tz = markets.tz_of(p)
+        p["sentLocal"] = (f"{markets.local_now(tz).strftime('%a %I:%M %p').replace(' 0', ' ')} "
+                          f"({tz.split('/')[-1].replace('_', ' ')})")
         sent.append(p)
         if i < len(targets) - 1:
             await asyncio.sleep(random.uniform(*PAUSE_SECONDS))
