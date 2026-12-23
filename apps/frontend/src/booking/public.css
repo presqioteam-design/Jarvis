@@ -1,0 +1,51 @@
+/* The public booking page (/book): phone first, then a two-column layout on wide screens. */
+.pub { --hud: #4fd8ff; --gold: #ffb84d;
+  min-height: 100dvh; display: flex; flex-direction: column; color: #cdefff; font-family: "JetBrains Mono", monospace;
+  background: radial-gradient(120% 80% at 50% 0%, #0e2a42 0%, #07131f 55%, #050b12 100%); }
+
+.pub-head { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 12px; padding: 12px 16px;
+  padding-top: max(12px, env(safe-area-inset-top)); background: rgba(5,11,18,.82); backdrop-filter: blur(8px);
+  border-bottom: 1px solid rgba(79,216,255,.18); }
+.pub-head div { display: flex; flex-direction: column; min-width: 0; }
+.pub-head strong { font: 600 15px "Inter", system-ui, sans-serif; color: #fff; letter-spacing: .02em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pub-head div span { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: rgba(205,239,255,.6); }
+.pub-clock { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--hud); }
+
+.pub-main { flex: 1; display: flex; flex-direction: column; gap: 14px; padding: 12px 14px; width: 100%; max-width: 1180px;
+  margin: 0 auto; box-sizing: border-box; }
+.pub-call { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.pub-orb { width: min(46vw, 30vh, 220px); aspect-ratio: 1; }
+.pub-status { min-height: 18px; font-size: 12px; letter-spacing: .35em; text-transform: uppercase; color: var(--hud); }
+.state-speaking .pub-status { color: var(--gold); }
+.state-error .pub-status { color: #ff8a7a; }
+.state-listening .pub-status::before { content: "● "; color: #9fefff; }
+
+.pub-captions { width: 100%; max-width: 640px; min-height: 64px; display: flex; flex-direction: column; justify-content: flex-end;
+  gap: 8px; text-align: center; font-family: "Inter", system-ui, sans-serif; }
+.pub-captions p { margin: 0; line-height: 1.45; }
+.pub-captions span { display: block; font: 600 10px "JetBrains Mono", monospace; letter-spacing: .25em; opacity: .6; margin-bottom: 2px; }
+.pub-captions .cap-you { color: #9fc3d6; font-size: 14px; }
+.pub-captions .cap-jarvis { color: #fff1d9; font-size: 16px; }
+.pub-captions .cap-jarvis span { color: var(--gold); }
+.pub-captions .cap-error { color: #ff9b8a; font-size: 14px; }
+.pub-intro { color: rgba(223,246,255,.75); font-size: 14px; }
+.pub-intro em { display: block; margin-top: 4px; font-style: normal; color: #fff1d9; }
+
+.pub .booking-board { width: 100%; }
+
+.pub-foot { position: sticky; bottom: 0; z-index: 5; display: flex; flex-direction: column; align-items: center; gap: 6px;
+  padding: 12px 16px; padding-bottom: max(12px, env(safe-area-inset-bottom));
+  background: linear-gradient(to top, rgba(5,11,18,.96) 70%, rgba(5,11,18,0)); }
+.pub-foot p { margin: 0; font-size: 11px; color: rgba(205,239,255,.5); text-align: center; font-family: "Inter", system-ui, sans-serif; }
+.pub-controls { display: flex; gap: 20px; align-items: center; }
+.pub .call-btn { width: min(320px, 100%); justify-content: center; }
+
+/* wide screens: the call on the right, the booking board on the left */
+@media (min-width: 900px) {
+  .pub-main { display: grid; grid-template-columns: minmax(380px, 480px) 1fr; align-items: start; gap: 32px; padding: 28px 32px; }
+  .pub-main .booking-board { grid-column: 1; grid-row: 1; position: sticky; top: 84px; }
+  .pub-call { grid-column: 2; grid-row: 1; padding-top: 12px; }
+  .pub-orb { width: min(40vh, 380px); }
+  .pub-captions .cap-jarvis { font-size: 18px; }
+}

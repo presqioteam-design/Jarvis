@@ -3,7 +3,8 @@
  * Home, Leads, Chat and back. It ends only when you hang up or tell Jarvis to.
  */
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { scansLive } from "./api";
+import { scansLive, type VoiceMode } from "./api";
+import type { BookingView } from "../booking/api";
 import { VoiceCall, type CallState, type Task } from "./voice";
 
 type Allowance = { callsLeft: number | null; callsPerDay: number; maxSeconds: number };
@@ -17,12 +18,14 @@ type Call = {
   muted: boolean;
   seconds: number;
   allowance: Allowance | null;
-  begin: () => Promise<void>;
+  begin: (mode?: VoiceMode) => Promise<void>;
   end: () => void;
   toggleMute: () => void;
   levels: () => { you: number; jarvis: number };
   /** The last few commands Jarvis ran in this call, newest first. */
   tasks: Task[];
+  /** the booking taken on this call, as it stands */
+  booking: BookingView | null;
 };
 
 const CallContext = createContext<Call | null>(null);
@@ -38,7 +41,8 @@ export const isLive = (s: CallState | "idle") => s === "connecting" || s === "li
 export const clockOf = (seconds: number) =>
   `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 
-export function CallProvider({ children }: { children: ReactNode }) {
+/** publicLine: the customers' booking page (no login): no Jarvis extras, and the call goes to /public/booking */
+export function CallProvider({ children, publicLine = false }: { children: ReactNode; publicLine?: boolean }) {
   const [state, setState] = useState<CallState | "idle">("idle");
   const [you, setYou] = useState("");
   const [jarvis, setJarvis] = useState("");
@@ -47,6 +51,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [seconds, setSeconds] = useState(0);
   const [allowance, setAllowance] = useState<Allowance | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [booking, setBooking] = useState<BookingView | null>(null);
   const call = useRef<VoiceCall | null>(null);
   const live = isLive(state);
 
@@ -84,7 +89,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   // memory every 5 s while the call is on; no database or map requests)
   const announced = useRef(new Set<string>());
   useEffect(() => {
-    if (!live) return;
+    if (!live || publicLine) return;
     const startedAt = Date.now();
     const t = setInterval(() => {
       scansLive().then(({ runs }) => {
@@ -99,12 +104,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
       }).catch(() => undefined);
     }, 5000);
     return () => clearInterval(t);
-  }, [live]);
+  }, [live, publicLine]);
 
   // signing out (or closing the app shell) ends the call
   useEffect(() => () => call.current?.stop(), []);
 
-  const begin = useCallback(async () => {
+  const begin = useCallback(async (mode: VoiceMode = "jarvis") => {
     if (call.current && isLive(state)) return;
     setError("");
     setYou("");
@@ -112,16 +117,18 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setSeconds(0);
     setMuted(false);
     setTasks([]);
+    setBooking(null);
     const c = new VoiceCall({
+      booking: setBooking,
       state: setState,
       caption: (who, text) => (who === "you" ? setYou(text) : setJarvis(text)),
       error: setError,
       info: setAllowance,
       task: (t) => setTasks((list) => [t, ...list.filter((x) => x.id !== t.id)].slice(0, 3)),
-    });
+    }, mode, publicLine);
     call.current = c;
     await c.start();
-  }, [state]);
+  }, [state, publicLine]);
 
   const end = useCallback(() => call.current?.stop(), []);
 
@@ -135,7 +142,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const levels = useCallback(() => call.current?.levels() ?? { you: 0, jarvis: 0 }, []);
 
   return (
-    <CallContext.Provider value={{ state, live, you, jarvis, error, muted, seconds, allowance, begin, end, toggleMute, levels, tasks }}>
+    <CallContext.Provider value={{ state, live, you, jarvis, error, muted, seconds, allowance, begin, end, toggleMute, levels, tasks, booking }}>
       {children}
     </CallContext.Provider>
   );

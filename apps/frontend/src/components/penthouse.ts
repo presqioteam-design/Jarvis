@@ -10,6 +10,7 @@ import type { Display } from "../lib/display";
  */
 export type Penthouse = {
   setWall: (d: Display | null) => void;
+  setBanner: (text: string | null) => void;   // booking mode: hide the panels, this text on the ticker
   update: (dt: number, t: number, dim: boolean, wide: boolean) => void;
   dispose: () => void;
 };
@@ -118,7 +119,21 @@ export function buildPenthouse(scene: THREE.Scene, renderer: THREE.WebGLRenderer
   ticker.position.set(0, 0.17, WINDOW_Z + 0.21);
   room.add(ticker);
 
+  // booking mode: no number panels, and the ticker carries the firm's name instead
+  let banner: string | null = null;
+  let lastWall: Display | null = null;
+  const setBanner = (text: string | null) => {
+    banner = text;
+    setWall(lastWall);
+  };
   const setWall = (d: Display | null) => {
+    lastWall = d;
+    if (banner) {
+      const unitW = drawTicker(tickCanvas, banner);
+      tickTex.repeat.set(TICK_W / (TICK_H * (unitW / tickCanvas.height)), 1);
+      tickTex.needsUpdate = true;
+      return;
+    }
     const stats = d?.stats ?? [];
     const lab = stats.filter((s) => s.label.includes("P&L"));
     const today = stats.filter((s) => !s.label.includes("P&L")).slice(0, 4);
@@ -136,7 +151,7 @@ export function buildPenthouse(scene: THREE.Scene, renderer: THREE.WebGLRenderer
   const update = (dt: number, t: number, dim: boolean, wide: boolean) => {
     fadeIn = Math.min(1, fadeIn + dt * 0.8);
     for (const p of panels) {
-      p.mesh.visible = wide;   // a phone has no room beside him
+      p.mesh.visible = wide && !banner;   // a phone has no room beside him; booking mode has no panels
       const to = (dim ? 0.22 : 0.88) * fadeIn;
       p.mat.opacity += (to - p.mat.opacity) * Math.min(1, dt * 4);
       p.mesh.position.y = 1.75 + Math.sin(t * 0.7 + p.side) * 0.03;
@@ -145,7 +160,7 @@ export function buildPenthouse(scene: THREE.Scene, renderer: THREE.WebGLRenderer
   };
 
   return {
-    setWall, update,
+    setWall, setBanner, update,
     dispose: () => {
       gone = true;
       trash.forEach((x) => x.dispose());

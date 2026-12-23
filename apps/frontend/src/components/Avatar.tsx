@@ -29,6 +29,13 @@ type Props = {
   card: RefObject<HTMLElement | null>;
   /** today's numbers for the room's wall panels and ticker */
   wall?: Display | null;
+  /** booking mode: hide the panels and run this text along the ticker */
+  banner?: string | null;
+  /** which model to load from public/avatar/ (default jarvis.glb), and her height relative to his */
+  model?: string;
+  heightScale?: number;
+  /** stand to the right, turned towards a board on the left (booking mode), instead of centre stage */
+  presenting?: boolean;
 };
 
 const CYAN = new THREE.Color(0x4fd8ff);
@@ -51,12 +58,14 @@ function radialTexture(asMask = false): THREE.Texture {
 type Arm = { shoulder: THREE.Group; elbow: THREE.Group; wrist: THREE.Group; hand: THREE.Mesh; side: number };
 type Leg = { hip: THREE.Group; knee: THREE.Group; ankle: THREE.Group; side: number };
 
-export default function Avatar({ state, levels, focus, onFail, frame, card, wall = null }: Props) {
+export default function Avatar({ state, levels, focus, onFail, frame, card, wall = null, banner = null, model = "jarvis.glb",
+  heightScale = 1, presenting = false }: Props) {
   const ref = useRef<HTMLDivElement>(null);
-  const live = useRef({ state, levels, focus, onFail, wall });
-  live.current = { state, levels, focus, onFail, wall };
+  const live = useRef({ state, levels, focus, onFail, wall, banner, presenting });
+  live.current = { state, levels, focus, onFail, wall, banner, presenting };
   const room = useRef<Penthouse | null>(null);
   useEffect(() => { room.current?.setWall(wall); }, [wall]);
+  useEffect(() => { room.current?.setBanner(banner); }, [banner]);
 
   useEffect(() => {
     const host = ref.current!;
@@ -107,6 +116,7 @@ export default function Avatar({ state, levels, focus, onFail, frame, card, wall
     // the room: a penthouse at night with the city behind the glass (penthouse.ts); its panorama replaces the studio light
     const penthouse = buildPenthouse(scene, renderer);
     room.current = penthouse;
+    penthouse.setBanner(live.current.banner);
     penthouse.setWall(live.current.wall);
     const neon = new THREE.DirectionalLight(0xb06cff, 1.1);   // city neon from behind, for a coloured rim
     neon.position.set(3, 2.5, -5);
@@ -243,7 +253,7 @@ export default function Avatar({ state, levels, focus, onFail, frame, card, wall
     // the realistic Jarvis (human.ts) loads in the background; the figure above is shown only if it can't load
     let human: Human | null = null, gone = false;
     char.visible = false;
-    loadHuman().then((h) => {
+    loadHuman("/avatar/", model, heightScale).then((h) => {
       if (gone) return h.dispose();
       human = h;
       scene.add(h.root);
@@ -344,8 +354,10 @@ export default function Avatar({ state, levels, focus, onFail, frame, card, wall
       // where to stand: centre, aside for the card, or a short stroll while idle
       const cardLeft = !!human;   // the realistic one points with his right hand: the card sits on the viewer's left
       // wide: he stands beside the card; a phone: he steps to the right edge, the card takes the left
-      const home = holding ? (side ? (cardLeft ? 1.0 : -1.0) : maxX - 0.45) : 0;
-      if (inCall || holding || reduced) { targetX = home; away = false; wanderAt = Math.max(wanderAt, t + 15); }
+      const presenting = live.current.presenting;
+      const home = holding ? (side ? (cardLeft ? 1.0 : -1.0) : maxX - 0.45)
+        : presenting ? (side ? Math.min(1.7, maxX - 0.9) : maxX - 0.45) : 0;
+      if (inCall || holding || reduced || presenting) { targetX = home; away = false; wanderAt = Math.max(wanderAt, t + 15); }
       else if (!entering && t > wanderAt && walkW < 0.05) {
         away = !away;
         targetX = away ? THREE.MathUtils.clamp((Math.random() < 0.5 ? -1 : 1) * (0.8 + Math.random() * 0.8), minX + 0.8, maxX - 0.8) : home;
@@ -363,7 +375,8 @@ export default function Avatar({ state, levels, focus, onFail, frame, card, wall
       body.position.x = x;
       size += ((holding && !side ? 0.55 : 1) - size) * k * 0.5;   // on a phone he steps back a little, beside the card
       body.scale.setScalar(size);
-      const yawTarget = walking ? Math.sign(dx) * (human ? Math.PI / 2 : 1.15) : (holding && side ? (cardLeft ? -0.35 : 0.3) : 0) + gaze.x * 0.18;
+      const yawTarget = walking ? Math.sign(dx) * (human ? Math.PI / 2 : 1.15)
+        : (holding && side ? (cardLeft ? -0.35 : 0.3) : presenting && side ? -0.28 : 0) + gaze.x * 0.18;
       yaw += (yawTarget - yaw) * k * 0.6;
       body.rotation.y = yaw;
       spot.position.x += (x - spot.position.x) * k * 0.5;

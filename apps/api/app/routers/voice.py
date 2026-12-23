@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from ..config import get_settings
 from ..deps import require_user
+from ..booking import tools as booking_tools
 from ..services import chat, prefs, presqio, screen, usage
 from ..timeutil import now_local
 
@@ -77,12 +78,19 @@ If a visual isn't available (the lab isn't started, a day has no trades), say so
 ENDING THE CALL: finish what you're doing first (answer, or tell them the result of a command), then, when the admin wants to stop talking ("cut the call", "hang up", "end the call", "bye", "that's all",
 "stop the call"), say one short goodbye like "Okay Boss, talk soon." and then call the tool `end_call`. Don't ask to confirm.
 
+{booking}
 PRODUCT FACTS (only these):
 {facts}
 
 DATA at the start of this call ({now}):
 {data}
 """
+
+END_CALL = {
+    "name": "end_call",
+    "description": "Hang up this call, after saying a short goodbye. Use when the caller asks to end the call, or "
+                   "after a booking when they need nothing else.",
+}
 
 TOOL = {
     "functionDeclarations": [{
@@ -99,10 +107,7 @@ TOOL = {
             "date": {"type": "STRING", "description": "lab_day only: YYYY-MM-DD, today, yesterday or latest"},
             "symbol": {"type": "STRING", "description": "lab_day only, optional: one stock, e.g. NVDA"}},
             "required": ["topic"]},
-    }, {
-        "name": "end_call",
-        "description": "Hang up this call, after saying a short goodbye. Use when the admin asks to cut, end or stop the call.",
-    }]
+    }, END_CALL] + booking_tools.DECLARATIONS
 }
 
 
@@ -147,26 +152,50 @@ def _take_call() -> int | None:
         return None   # the database is over its free daily quota; still let the call happen
 
 
-@router.post("/session")
-async def session():
-    """A single-use token for one call, valid to start within 2 minutes."""
+BOOKING_CALL_MINUTES = 15   # Gemini ends an audio session after 15 minutes
+
+
+class SessionIn(BaseModel):
+    mode: str = Field(default="jarvis", pattern=r"^(jarvis|booking)$")
+
+
+GREET_JARVIS = ("The admin just opened the call. Greet them in English in a few words, calling them Boss "
+                "(like \"Hello Boss, how can I help?\"), then wait.")
+
+
+async def mint(mode: str) -> tuple[str | None, str]:
+    """A single-use Gemini Live token for one call, set up for Jarvis or for the booking receptionist.
+    -> (websocket url, or None if Gemini refused; the opening line). Shared with the public booking page."""
     s = get_settings()
-    # count the call while the briefing is fetched (usually already prepared)
-    counting = asyncio.create_task(asyncio.to_thread(_take_call))
-    data = await _briefing_text()
     now = datetime.now(timezone.utc)
+    if mode == "booking":
+        company = await booking_tools.company_name()
+        voice, language = s.booking_voice, "en-GB"
+        instructions = booking_tools.receptionist_instructions(company)
+        tools = [{"functionDeclarations": booking_tools.DECLARATIONS + [END_CALL]}]
+        greeting = booking_tools.greeting(company)
+    else:
+        data = await _briefing_text()
+        voice, language, tools, greeting = VOICE, "en-US", [TOOL], GREET_JARVIS
+        instructions = INSTRUCTIONS.format(facts=presqio.facts(), booking=booking_tools.INSTRUCTIONS,
+                                           now=now_local().strftime("%A %d %b, %I:%M %p"), data=data)
     setup = {
         "model": f"models/{MODEL}",
         "generationConfig": {
             "responseModalities": ["AUDIO"],
-            "speechConfig": {"languageCode": "en-US", "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": VOICE}}},
+            "speechConfig": {"languageCode": language, "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}},
         },
-        "systemInstruction": {"parts": [{"text": INSTRUCTIONS.format(
-            facts=presqio.facts(), now=now_local().strftime("%A %d %b, %I:%M %p"), data=data)}]},
-        "tools": [TOOL],
-        # end your turn after a short pause even with background noise, so Jarvis doesn't keep waiting
+        "systemInstruction": {"parts": [{"text": instructions}]},
+        "tools": tools,
+        # end your turn after a short pause even with background noise, so Jarvis doesn't keep waiting;
+        # 900 ms rather than shorter, so a pause while reading out a phone number or postcode doesn't cut it in half
         "realtimeInputConfig": {"automaticActivityDetection": {
-            "endOfSpeechSensitivity": "END_SENSITIVITY_HIGH", "silenceDurationMs": 700}},
+            "endOfSpeechSensitivity": "END_SENSITIVITY_LOW" if mode == "booking" else "END_SENSITIVITY_HIGH",
+            # booking callers read out numbers with pauses between groups: give them longer before the turn ends
+            "silenceDurationMs": 1200 if mode == "booking" else 900,
+            # booking calls: only clear, close speech counts as the caller starting to talk, so a cough, a TV
+            # or someone in the background doesn't cut Sophie off mid-sentence (the browser also gates far voices)
+            **({"startOfSpeechSensitivity": "START_SENSITIVITY_LOW", "prefixPaddingMs": 200} if mode == "booking" else {})}},
         "inputAudioTranscription": {},
         "outputAudioTranscription": {},
     }
@@ -176,15 +205,32 @@ async def session():
                               json={"uses": 1, "expireTime": _iso(now + timedelta(minutes=30)),
                                     "newSessionExpireTime": _iso(now + timedelta(minutes=2)),
                                     "bidiGenerateContentSetup": setup})
+    if r.status_code != 200:
+        log.warning("Gemini token refused: %s %s", r.status_code, r.text[:200])
+        return None, greeting
+    return f"{WS_URL}?access_token={r.json()['name']}", greeting
+
+
+@router.post("/session")
+async def session(body: SessionIn | None = None):
+    """A single-use token for one call, valid to start within 2 minutes. mode "booking": the company's
+    UK receptionist, who only takes ride bookings (app/booking)."""
+    mode = body.mode if body else "jarvis"
+    # count the call while the briefing is fetched (usually already prepared). Booking calls are customers
+    # ringing the firm: they're not counted or capped (Google's own limits still apply)
+    counting = asyncio.create_task(asyncio.to_thread(_take_call)) if mode == "jarvis" else None
+    url, greeting = await mint(mode)
     try:
-        left = await counting
+        left = await counting if counting else None
     except usage.LimitReached as e:
         raise HTTPException(429, str(e))   # the unused token simply expires
-    if r.status_code != 200:
+    if not url:
         raise HTTPException(502, "Couldn't start a voice session with Gemini. Try again in a minute.")
     lim = prefs.ai_limits()
-    return {"url": f"{WS_URL}?access_token={r.json()['name']}", "maxSeconds": lim["minutesPerCall"] * 60,
-            "callsLeft": left, "callsPerDay": lim["voiceCallsPerDay"]}
+    # a booking call can run to Gemini's own limit on one voice session (15 minutes)
+    minutes = BOOKING_CALL_MINUTES if mode == "booking" else lim["minutesPerCall"]
+    return {"url": url, "maxSeconds": minutes * 60,
+            "callsLeft": left, "callsPerDay": lim["voiceCallsPerDay"], "greeting": greeting, "mode": mode}
 
 
 class ShowIn(BaseModel):

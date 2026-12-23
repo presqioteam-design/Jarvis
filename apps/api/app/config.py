@@ -59,6 +59,19 @@ class Settings(BaseSettings):
     # Render sets this to the service's public URL (https://<name>.onrender.com)
     render_external_url: str = ""
 
+    # Booking engine: Orion's booking API (app/booking/)
+    orion_api_url: str = ""              # e.g. https://dev.orion.bernailab.com/api
+    agent_booking_api_token: str = ""    # sent as x-agent-api-key; the depot comes from Orion's operational settings
+    pricing_service_url: str = ""        # the fare calculator, e.g. http://host:8000/api/pricing/calculate
+    pricing_service_api_key: str = ""    # sent as x-api-key
+    # the public booking page (/book, no login): calls a day across everyone, and per device per hour
+    public_booking_calls_per_day: int = 100
+    public_booking_calls_per_hour: int = 6
+    booking_require_fare: bool = False   # on: nothing is booked without Orion's fare (needs pricing access)
+    booking_timezone: str = "Europe/London"
+    booking_voice: str = "Aoede"           # the receptionist's voice on booking calls (a Gemini Live voice)
+    google_maps_server_api_key: str = ""   # Geocoding API + Routes API; without it, OpenStreetMap
+
     @property
     def tz(self) -> ZoneInfo:
         return ZoneInfo(self.timezone)

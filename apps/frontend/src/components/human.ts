@@ -46,11 +46,13 @@ const VISEMES = ["viseme_aa", "viseme_E", "viseme_I", "viseme_O", "viseme_U", "v
 
 type ClipJSON = { name: string; duration: number; tracks: { name: string; type: string; times: number[]; values: number[] }[] };
 
-export async function loadHuman(base = "/avatar/"): Promise<Human> {
+/** file: the Avaturn model in public/avatar/ (jarvis.glb, or sophie.glb for bookings); any Avaturn export works,
+ *  since they share the skeleton the clips were made for. heightScale: her height relative to his. */
+export async function loadHuman(base = "/avatar/", file = "jarvis.glb", heightScale = 1): Promise<Human> {
   const loader = new GLTFLoader();
   loader.setMeshoptDecoder(MeshoptDecoder);
   const [gltf, anims] = await Promise.all([
-    loader.loadAsync(base + "jarvis.glb"),
+    loader.loadAsync(base + file),
     fetch(base + "animations.json").then((r) => {
       if (!r.ok) throw new Error(`animations: ${r.status}`);
       return r.json() as Promise<{ clips: ClipJSON[]; walkSpeed: number }>;
@@ -61,7 +63,7 @@ export async function loadHuman(base = "/avatar/"): Promise<Human> {
   const root = new THREE.Group();
   root.add(model);
   const box = new THREE.Box3().setFromObject(model);
-  const scale = HEIGHT / Math.max(0.5, box.max.y - box.min.y);
+  const scale = (HEIGHT * heightScale) / Math.max(0.5, box.max.y - box.min.y);
   model.scale.setScalar(scale);
   model.position.y = -box.min.y * scale;
 

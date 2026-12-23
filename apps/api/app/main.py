@@ -8,6 +8,8 @@ from fastapi.responses import JSONResponse
 from google.api_core.exceptions import ResourceExhausted
 
 from .config import get_settings
+from .booking.router import router as booking_router
+from .booking.public import router as public_booking_router
 from .routers import campaigns, chat, jobs, portfolio, settings, telegram, voice
 from .services import chat as chat_service, inbox, leads, telegram as telegram_service
 
@@ -65,6 +67,8 @@ app.include_router(portfolio.router)
 app.include_router(settings.router)
 app.include_router(telegram.router)
 app.include_router(voice.router)
+app.include_router(booking_router)
+app.include_router(public_booking_router)   # /book: customers, no login
 
 # the Trading Lab lives in its own folder at the repo root (tradinglab/); this is its only hook into Jarvis
 from tradinglab.jarvis_api import router as tradinglab_router   # noqa: E402

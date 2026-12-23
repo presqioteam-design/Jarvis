@@ -72,3 +72,20 @@ services:
         value: https://financialmodelingprep.com/stable/historical-chart/1min
       - key: INTRADAY_1MIN_API
         sync: false
+      # Booking engine (Orion): voice and dashboard bookings
+      - key: ORION_API_URL
+        sync: false
+      - key: AGENT_BOOKING_API_TOKEN
+        sync: false
+      - key: PRICING_SERVICE_URL
+        sync: false
+      - key: PRICING_SERVICE_API_KEY
+        sync: false
+      - key: BOOKING_REQUIRE_FARE
+        value: "false"
+      - key: BOOKING_TIMEZONE
+        value: Europe/London
+      - key: GOOGLE_MAPS_SERVER_API_KEY
+        sync: false
+      - key: BOOKING_VOICE
+        value: Leda

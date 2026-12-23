@@ -3,7 +3,8 @@
  * Mic → 16 kHz PCM chunks → Gemini; Gemini's 24 kHz PCM → speakers.
  * The token comes from our API, so the Gemini key never reaches the browser.
  */
-import { startVoiceSession, voiceCommand, voiceShow } from "./api";
+import { startPublicBooking, startVoiceSession, voiceCommand, voiceShow, type VoiceMode } from "./api";
+import { BOOKING_TOOL_LABELS, CallLog, bookingTool, setPublicBooking, type BookingView } from "../booking/api";
 import type { Display } from "./display";
 
 export type CallState = "connecting" | "listening" | "thinking" | "speaking" | "ended" | "error";
@@ -14,6 +15,8 @@ type Events = {
   error: (message: string) => void;
   /** Today's allowance, known once the call is set up. */
   info: (i: { callsLeft: number | null; callsPerDay: number; maxSeconds: number }) => void;
+  /** A booking step finished: the whole booking as it now stands, for the live board. */
+  booking?: (v: BookingView) => void;
   /** Jarvis ran a command: once when it starts (no result yet), again with the result. */
   task?: (t: Task) => void;
 };
@@ -21,9 +24,30 @@ type Events = {
 export type Task = { id: string; command: string; result?: string; display?: Display | null };
 
 // Runs on the audio thread: averages the mic down to 16 kHz and sends 40 ms Int16 chunks.
+// With the "focus" gate on (booking calls), only the person at the mic gets through: each chunk's loudness is
+// compared with how loud the caller has been recently; voices much quieter than that (someone across the room,
+// a TV) are sent as silence, so Gemini neither hears nor is interrupted by them. A short hold keeps word endings,
+// and the chunk before the gate opens is sent too, so first syllables aren't clipped.
 const MIC_WORKLET = `
 class Mic16k extends AudioWorkletProcessor {
-  constructor() { super(); this.ratio = sampleRate / 16000; this.pos = 0; this.acc = 0; this.n = 0; this.buf = []; }
+  constructor() {
+    super(); this.ratio = sampleRate / 16000; this.pos = 0; this.acc = 0; this.n = 0; this.buf = [];
+    this.focus = false; this.voice = 0; this.floor = 0.002; this.hold = 0; this.prev = null;
+    this.port.onmessage = (e) => { if (typeof e.data?.focus === "boolean") this.focus = e.data.focus; };
+  }
+  gate(samples) {
+    let sum = 0;
+    for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+    const rms = Math.sqrt(sum / samples.length);
+    // background level: follows quiet moments quickly, rises slowly
+    this.floor = rms < this.floor ? this.floor * 0.9 + rms * 0.1 : this.floor * 0.998 + rms * 0.002;
+    // the caller's level: a peak that fades over ~10 s, so it follows them if they move or speak softer
+    this.voice = Math.max(this.voice * 0.996, rms);
+    const near = rms > Math.max(this.floor * 3, this.voice * 0.15, 0.004);
+    if (near) this.hold = 13;           // ~520 ms of hold after the caller's last loud chunk
+    else if (this.hold > 0) this.hold--;
+    return near || this.hold > 0;
+  }
   process(inputs) {
     const ch = inputs[0][0];
     if (!ch) return true;
@@ -32,8 +56,17 @@ class Mic16k extends AudioWorkletProcessor {
       if (this.pos >= this.ratio) { this.pos -= this.ratio; this.buf.push(this.acc / this.n); this.acc = 0; this.n = 0; }
     }
     if (this.buf.length >= 640) {
-      const out = new Int16Array(this.buf.length);
-      for (let i = 0; i < out.length; i++) { const s = Math.max(-1, Math.min(1, this.buf[i])); out[i] = s < 0 ? s * 0x8000 : s * 0x7fff; }
+      let chunk = this.buf;
+      if (this.focus) {
+        const open = this.gate(chunk);
+        const before = this.prev;
+        this.prev = chunk;
+        if (!open) chunk = new Array(chunk.length).fill(0);
+        else if (before && this.hold === 13 && !this.wasOpen) chunk = before.concat(chunk);
+        this.wasOpen = open;
+      }
+      const out = new Int16Array(chunk.length);
+      for (let i = 0; i < out.length; i++) { const s = Math.max(-1, Math.min(1, chunk[i])); out[i] = s < 0 ? s * 0x8000 : s * 0x7fff; }
       this.port.postMessage(out.buffer, [out.buffer]);
       this.buf = [];
     }
@@ -85,13 +118,16 @@ export class VoiceCall {
   private lastChunk = 0;
   private workletUrl = URL.createObjectURL(new Blob([MIC_WORKLET], { type: "text/javascript" }));
 
-  constructor(private on: Events) {}
+  private greeting = "";
+
+  /** publicLine: a customer on the public booking page (no login): the call and its steps go to /public/booking */
+  constructor(private on: Events, private mode: VoiceMode = "jarvis", private publicLine = false) {}
 
   /** Must be called from a click: browsers only allow audio after a user gesture. */
   async start() {
     this.set("connecting");
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: this.micConstraints() });
     } catch {
       return this.fail("Microphone access was blocked. Allow the mic for this site and try again.");
     }
@@ -101,7 +137,9 @@ export class VoiceCall {
     this.outGain.connect(this.outAn).connect(this.outCtx.destination);
 
     // set up audio and ask the server for the call at the same time
-    const session = startVoiceSession();
+    const session = this.publicLine
+      ? startPublicBooking().then((s) => { setPublicBooking(s.session_id, s.ticket); return s; })
+      : startVoiceSession(this.mode);
     session.catch(() => undefined); // handled below; avoids an unhandled-rejection warning meanwhile
     await this.startMic();
     // watchdog: if the mic stops delivering audio (the tab was backgrounded, the browser paused audio,
@@ -112,11 +150,16 @@ export class VoiceCall {
     try {
       const s = await session;
       url = s.url;
+      this.greeting = s.greeting ?? "";
       this.on.info(s);
       // daily-limit guard: Jarvis wraps up a minute before the end, then the call closes
       this.timers.push(
-        window.setTimeout(() => this.say("One minute is left in this call. Tell the admin briefly and wrap up soon."), (s.maxSeconds - 60) * 1000),
-        window.setTimeout(() => this.fail(`Calls are limited to ${Math.round(s.maxSeconds / 60)} minutes to stay within the free voice allowance. Call again if you need more.`), s.maxSeconds * 1000),
+        window.setTimeout(() => this.say(this.mode === "booking"
+          ? "About a minute is left on this line. Finish the booking step you're on, and if needed, warmly ask the caller to ring back to carry on."
+          : "One minute is left in this call. Tell the admin briefly and wrap up soon."), (s.maxSeconds - 60) * 1000),
+        window.setTimeout(() => this.fail(this.publicLine
+          ? `Calls end after ${Math.round(s.maxSeconds / 60)} minutes. Please call again to carry on.`
+          : `Calls are limited to ${Math.round(s.maxSeconds / 60)} minutes to stay within the free voice allowance. Call again if you need more.`), s.maxSeconds * 1000),
       );
     } catch (e) {
       return this.fail(e instanceof Error && e.message ? e.message : "Couldn't reach Jarvis. The server may be waking up; try again in a minute.");
@@ -131,15 +174,24 @@ export class VoiceCall {
     };
   }
 
+  /** Booking calls focus on the caller: no auto-gain (it would lift far-away voices up to the caller's level),
+   *  and the browser's own voice isolation where it has one. */
+  private micConstraints(): MediaTrackConstraints {
+    const focus = this.mode === "booking";
+    return { echoCancellation: true, noiseSuppression: true, autoGainControl: !focus,
+      ...(focus ? ({ voiceIsolation: true } as MediaTrackConstraints) : {}) };
+  }
+
   private async startMic() {
     if (!this.stream || this.stream.getAudioTracks().every((t) => t.readyState === "ended")) {
-      this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: this.micConstraints() });
     }
     this.micCtx = new AudioContext();
     await this.micCtx.audioWorklet.addModule(this.workletUrl);
     this.micSrc = this.micCtx.createMediaStreamSource(this.stream);
     this.micAn = this.micCtx.createAnalyser();
     this.micNode = new AudioWorkletNode(this.micCtx, "mic-16k");
+    this.micNode.port.postMessage({ focus: this.mode === "booking" });
     // a silent path to the speakers keeps Chrome processing the worklet for the whole call
     this.micSink = this.micCtx.createGain();
     this.micSink.gain.value = 0;
@@ -156,6 +208,8 @@ export class VoiceCall {
 
   private restarting = false;
   private pending = 0;        // tool calls still running
+  // the backend keeps each booking under this call's id; the transcript joins its log once booking starts
+  private log = new CallLog();
   private hanging = false;    // a hang-up is already waiting
 
   private async checkMic() {
@@ -181,7 +235,7 @@ export class VoiceCall {
     if (m.setupComplete) {
       this.set("listening");
       // greet first, so it feels like Jarvis picked up
-      this.say("The admin just opened the call. Greet them in English in a few words, calling them Boss (like \"Hello Boss, how can I help?\"), then wait.");
+      this.say(this.greeting || "The admin just opened the call. Greet them in English in a few words, calling them Boss (like \"Hello Boss, how can I help?\"), then wait.");
       return;
     }
     if (m.toolCall) {
@@ -197,10 +251,25 @@ export class VoiceCall {
         const id = String(fc.id ?? `${Date.now()}-${Math.random()}`);
         const a = (fc.args ?? {}) as Record<string, unknown>;
         const shown = fc.name === "show_on_screen";
-        const command = shown ? [TOPICS[String(a.topic)] ?? String(a.topic), a.date, a.symbol].filter(Boolean).join(" · ") : String(a.command ?? "");
-        this.on.task?.({ id, command });
+        const booking = String(fc.name ?? "") in BOOKING_TOOL_LABELS;
+        const command = shown ? [TOPICS[String(a.topic)] ?? String(a.topic), a.date, a.symbol].filter(Boolean).join(" · ")
+          : booking ? [BOOKING_TOOL_LABELS[String(fc.name)], ...Object.values(a).slice(0, 3).map(String)].join(" · ")
+          : String(a.command ?? "");
         let result: string;
         let display: Display | null | undefined;
+        if (booking) {
+          // bookings have their own live board (on.booking), not a result card
+          try {
+            const out = await this.log.tool(String(fc.name), a, bookingTool);
+            result = out.result;
+            this.on.booking?.(out.view);
+          } catch {
+            result = "That didn't work: the server didn't answer.";
+          }
+          responses.push({ id: fc.id, name: fc.name, response: { result } });
+          continue;
+        }
+        this.on.task?.({ id, command });
         try {
           ({ result, display } = shown
             ? await voiceShow(String(a.topic ?? ""), a.date ? String(a.date) : undefined, a.symbol ? String(a.symbol) : undefined)
@@ -235,6 +304,8 @@ export class VoiceCall {
       if (p.inlineData?.data) this.play(p.inlineData.data);
     }
     if (sc.turnComplete) {
+      this.log.line("you", this.you);
+      this.log.line("jarvis", this.jarvis);
       this.you = "";
       if (!this.playing.size) this.set("listening");
     }
@@ -313,6 +384,7 @@ export class VoiceCall {
   }
 
   stop() {
+    this.log.end(this.state === "error" ? "call failed" : "call ended");
     this.timers.forEach((t) => { clearTimeout(t); clearInterval(t); });
     this.timers = [];
     this.micSrc?.disconnect();

@@ -16,14 +16,15 @@ export class ApiError extends Error {
 export const errorText = (e: unknown, fallback: string) =>
   e instanceof ApiError && e.message && e.status !== 401 && (e.status < 500 || e.status === 503) ? e.message : fallback;
 
-/** POSTs `body` as JSON; without a body it's a GET. */
-export async function call<T>(path: string, body?: unknown): Promise<T> {
-  const token = await auth.currentUser?.getIdToken();
+/** POSTs `body` as JSON; without a body it's a GET. `open`: a public endpoint, sent without the login. */
+export async function call<T>(path: string, body?: unknown, open = false): Promise<T> {
+  const token = open ? null : await auth.currentUser?.getIdToken();
+  const authHeader: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
   const res = await fetch(`${API_URL}${path}`, body === undefined
-    ? { headers: { Authorization: `Bearer ${token}` } }
+    ? { headers: authHeader }
     : {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        headers: { "Content-Type": "application/json", ...authHeader },
         body: JSON.stringify(body),
       });
   if (!res.ok) {
@@ -46,8 +47,13 @@ export const warmUp = () => fetch(`${API_URL}/health`).catch(() => undefined);
 /** Let the server gather Jarvis's briefing before the call, so tapping Call starts faster. */
 export const prepareVoice = () => call<{ ok: boolean }>("/voice/prepare", {}).catch(() => undefined);
 
-export const startVoiceSession = () =>
-  call<{ url: string; maxSeconds: number; callsLeft: number | null; callsPerDay: number }>("/voice/session", {});
+export type VoiceMode = "jarvis" | "booking";
+export const startVoiceSession = (mode: VoiceMode = "jarvis") =>
+  call<{ url: string; maxSeconds: number; callsLeft: number | null; callsPerDay: number; greeting?: string; mode?: VoiceMode }>("/voice/session", { mode });
+/** The public booking line (/book, no login): the call, plus a ticket for its booking steps. */
+export type PublicSession = Awaited<ReturnType<typeof startVoiceSession>> & { session_id: string; ticket: string };
+export const startPublicBooking = () => call<PublicSession>("/public/booking/session", {}, true);
+export const publicBookingInfo = () => call<{ company: string | null; open: boolean }>("/public/booking/info", undefined, true);
 export const voiceCommand = (command: string) => call<{ result: string; display?: Display | null }>("/voice/command", { command });
 export const voiceShow = (topic: string, date?: string, symbol?: string) =>
   call<{ result: string; display: Display | null }>("/voice/show", { topic, date, symbol });
