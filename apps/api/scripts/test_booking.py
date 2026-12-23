@@ -363,12 +363,19 @@ async def public_line():
     print("Public booking page")
     reset()
     from app.booking import public
+    from app.config import get_settings
+    get_settings().public_booking_recognise = True
+    sid = tools.active_sid("w000000000009", "public")
+    v = (await tools.run(sid, "booking_update", {"phone": "07915902947"}, "public"))["view"]
+    check("testing switch on: /book recognises the caller", "Amy" in str(v["known"]), v["known"])
+    get_settings().public_booking_recognise = False
     sid = tools.active_sid("w000000000001", "public")              # exactly as /public/booking/tool does
     v = (await tools.run(sid, "booking_update", {"phone": "07915902947"}, "public"))["view"]
     await tools.flush()
     check("public session is marked public", DB["booking_sessions/" + sid]["channel"] == "public")
     check("public caller isn't recognised from a number they say", "Amy" not in str(v["known"]), v["known"])
     check("so their name is asked", v["next"].get("slot") == "name", v["next"])
+    get_settings().public_booking_recognise = True
 
 
 async def main():

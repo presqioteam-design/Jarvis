@@ -67,6 +67,9 @@ class Settings(BaseSettings):
     # the public booking page (/book, no login): calls a day across everyone, and per device per hour
     public_booking_calls_per_day: int = 100
     public_booking_calls_per_hour: int = 6
+    # recognise /book callers by the number they say (name, saved addresses). On for testing; turn OFF before
+    # real customers use the page: anyone could say someone else's number and hear their details
+    public_booking_recognise: bool = True
     booking_require_fare: bool = False   # on: nothing is booked without Orion's fare (needs pricing access)
     booking_timezone: str = "Europe/London"
     booking_voice: str = "Aoede"           # the receptionist's voice on booking calls (a Gemini Live voice)

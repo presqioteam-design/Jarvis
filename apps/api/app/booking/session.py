@@ -126,10 +126,10 @@ def _memory_ref(phone: str):
 
 async def _recognise(s: dict, phone: str) -> None:
     """Orion's lookup by phone, and what Jarvis remembers from this customer's earlier bookings.
-    Not on the public booking page: a caller there could say anyone's number and hear their name and home
-    address, so public callers always give their own name and addresses."""
+    On the public booking page only if PUBLIC_BOOKING_RECOGNISE is on (testing): a caller there could say
+    anyone's number and hear their name and home address."""
     slots = s["slots"]
-    if s.get("channel") == "public":
+    if s.get("channel") == "public" and not get_settings().public_booking_recognise:
         event(s, "lookup_skipped", why="public page")
         return
     try:

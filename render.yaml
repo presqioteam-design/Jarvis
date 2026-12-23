@@ -89,3 +89,6 @@ services:
         sync: false
       - key: BOOKING_VOICE
         value: Leda
+      # /book recognises callers by the number they say: testing only; set false before going live
+      - key: PUBLIC_BOOKING_RECOGNISE
+        value: "true"
